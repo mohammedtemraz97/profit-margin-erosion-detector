@@ -175,6 +175,13 @@ def validate_order_data(df):
         validated["recoverable_cogs"] = validated["recoverable_cogs"].fillna(0)
     else:
         validated["recoverable_cogs"] = 0.0
+    for column in (
+        "return_shipping_cost",
+        "return_related_expenses",
+        "operating_expenses",
+    ):
+        if column in validated:
+            validated[column] = validated[column].fillna(0.0)
     invalid_recovery = (
         (validated["recoverable_cogs"] > validated["cogs_total"])
         | (
