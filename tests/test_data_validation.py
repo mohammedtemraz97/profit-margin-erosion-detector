@@ -1,7 +1,11 @@
 import pandas as pd
 import pytest
 
-from marginpilot.finance import FinanceValidationError, validate_order_data
+from marginpilot.finance import (
+    FinanceValidationError,
+    accounting_assumptions,
+    validate_order_data,
+)
 
 
 @pytest.fixture
@@ -35,6 +39,17 @@ def test_valid_recoverable_cogs_range(base_row, recoverable_cogs):
     result = validate_order_data(pd.DataFrame([base_row]))
 
     assert result.loc[0, "recoverable_cogs"] == recoverable_cogs
+
+
+def test_blank_recovery_defaults_to_zero_and_is_flagged(base_row):
+    base_row["recoverable_cogs"] = None
+
+    result = validate_order_data(pd.DataFrame([base_row]))
+
+    assert result.loc[0, "recoverable_cogs"] == 0
+    assert any(
+        "treated as zero" in note for note in accounting_assumptions(result)
+    )
 
 
 @pytest.mark.parametrize("recoverable_cogs", [-1, 41])

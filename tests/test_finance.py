@@ -139,6 +139,28 @@ def test_refund_and_inventory_recovery_are_separate_and_not_double_counted():
     assert result["net_profit"] == -61
 
 
+def test_explicit_partial_refund_overrides_default_full_refund_assumption():
+    result = calculate_store_profitability(
+        frame(
+            order(
+                status="Returned",
+                gross_sales=100,
+                discount_amount=20,
+                refund_amount=30,
+                cogs_total=40,
+                recoverable_cogs=10,
+                shipping_cost=0,
+                ad_cost=0,
+            )
+        )
+    )
+
+    assert result["refunded_revenue"] == 30
+    assert result["net_revenue"] == 50
+    assert result["cogs_expense"] == 30
+    assert result["net_profit"] == 20
+
+
 def test_accounting_policy_can_override_missing_refund_fallback():
     result = calculate_store_profitability(
         frame(order(status="Returned", gross_sales=100)),
