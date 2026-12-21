@@ -10,6 +10,17 @@ from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 
+from marginpilot.finance import (
+    DEFAULT_ACCOUNTING_POLICY,
+    FinanceValidationError,
+    REQUIRED_COLUMNS,
+    accounting_assumptions,
+    analyze_product_profitability,
+    calculate_store_profitability,
+    simulate_pricing_impact,
+    validate_order_data as validate_financial_order_data,
+)
+
 
 TRANSLATIONS = {
     "ar": {
@@ -21,14 +32,18 @@ TRANSLATIONS = {
         "lang_en": "English",
         "sidebar_title": "إعدادات البيانات",
         "file_upload": "ارفع ملف الطلبات",
-        "file_upload_help": "يجب أن يحتوي الملف على أعمدة الطلبات المطلوبة.",
+        "file_upload_help": "يجب أن يحتوي الملف على أعمدة الطلبات المطلوبة. الأعمدة المحاسبية الإضافية اختيارية.",
         "download_template": "تحميل قالب الطلبات CSV",
         "api_key": "مفتاح Gemini API",
         "unsupported_format": "صيغة الملف غير مدعومة. ارفع ملف CSV أو Excel.",
+        "invalid_file": "تعذر قراءة جدول الطلبات.",
         "missing_columns": "الأعمدة المطلوبة غير موجودة: {columns}",
         "empty_file": "الملف لا يحتوي على طلبات.",
         "missing_values": "توجد قيم فارغة في معرف الطلب أو المنتج أو الحالة.",
         "invalid_numeric": "توجد قيم رقمية فارغة أو غير صالحة في بيانات الطلبات.",
+        "invalid_financial": "توجد قيمة مالية غير صالحة في الحقل: {field}.",
+        "invalid_recoverable_cogs": "يجب أن تكون قيمة COGS القابلة للاسترداد بين صفر وإجمالي COGS للمرتجع فقط.",
+        "missing_refund_amount": "يلزم إدخال مبلغ الاسترداد للمرتجعات وفق سياسة المحاسبة الحالية.",
         "unknown_status": "حالات الطلب غير معروفة: {statuses}",
         "no_default_data": "لم يتم رفع ملف، ولم يُعثر على store_orders.csv بجانب app.py.",
         "load_error": "تعذر تحميل بيانات الطلبات",
@@ -68,8 +83,20 @@ TRANSLATIONS = {
             "product_name": "اسم المنتج",
             "total_orders": "إجمالي الطلبات",
             "gross_sales": "إجمالي المبيعات",
+            "gross_revenue": "إجمالي الإيرادات قبل الخصومات والاستردادات",
+            "discount_amount": "الخصومات",
+            "refunded_revenue": "الإيرادات المستردة",
             "net_revenue": "صافي الإيرادات",
             "return_rate": "نسبة المرتجعات (%)",
+            "cogs_expense": "مصروف تكلفة البضاعة (COGS)",
+            "recoverable_cogs": "COGS قابل للاسترداد",
+            "non_recoverable_cogs": "COGS غير قابل للاسترداد",
+            "original_shipping_expenses": "تكاليف الشحن الأصلي",
+            "advertising_expenses": "تكاليف الإعلان",
+            "return_shipping_expenses": "تكاليف شحن المرتجعات",
+            "return_related_expenses": "مصروفات أخرى للمرتجعات",
+            "other_operating_expenses": "مصروفات تشغيلية أخرى",
+            "operating_expenses": "المصروفات التشغيلية",
             "total_costs": "إجمالي التكاليف",
             "net_profit": "صافي الربح",
             "net_margin": "هامش الربح الصافي (%)",
@@ -77,6 +104,18 @@ TRANSLATIONS = {
             "category": "الفئة",
             "display_label": "اسم المنتج للعرض",
         },
+        "accounting_assumption_warning": (
+            "تنبيه محاسبي: طُبقت افتراضات على الحقول الاختيارية غير الموجودة. "
+            "تُعامل المرتجعات بلا مبلغ استرداد كاسترداد كامل لصافي قيمة البيع، "
+            "ويُعامل COGS القابل للاسترداد المفقود كصفر. التكاليف الاختيارية "
+            "غير المقدمة لا تُقدّر. راجع README للتفاصيل."
+        ),
+        "simulator_missing_completed_examples": (
+            "لا يمكن تقدير أثر خفض المرتجعات لأن البيانات لا تتضمن طلبات مكتملة "
+            "للمقارنة."
+        ),
+        "actual_values": "النتائج الفعلية",
+        "projected_values": "النتائج المتوقعة",
         "sim_product": "المنتج المراد محاكاته",
         "slider_price": "نسبة تغيير السعر",
         "slider_discount": "سقف الخصم الأقصى المسموح به",
@@ -120,14 +159,18 @@ TRANSLATIONS = {
         "lang_en": "English",
         "sidebar_title": "Data settings",
         "file_upload": "Upload orders file",
-        "file_upload_help": "The file must include the required order columns.",
+        "file_upload_help": "The file must include required order columns. Additional accounting columns are optional.",
         "download_template": "Download CSV template",
         "api_key": "Gemini API key",
         "unsupported_format": "Unsupported file format. Upload a CSV or Excel file.",
+        "invalid_file": "Could not read the order table.",
         "missing_columns": "Missing required columns: {columns}",
         "empty_file": "The file contains no orders.",
         "missing_values": "Order ID, product name, and status cannot be empty.",
         "invalid_numeric": "Order data contains empty or invalid numeric values.",
+        "invalid_financial": "Invalid financial value in field: {field}.",
+        "invalid_recoverable_cogs": "Recoverable COGS must be between zero and total COGS, and applies only to returned rows.",
+        "missing_refund_amount": "A refund amount is required for returned rows under the current accounting policy.",
         "unknown_status": "Unrecognized order statuses: {statuses}",
         "no_default_data": "No file was uploaded and store_orders.csv was not found beside app.py.",
         "load_error": "Could not load order data",
@@ -167,8 +210,20 @@ TRANSLATIONS = {
             "product_name": "Product name",
             "total_orders": "Total orders",
             "gross_sales": "Gross sales",
+            "gross_revenue": "Gross revenue before discounts/refunds",
+            "discount_amount": "Discounts",
+            "refunded_revenue": "Refunded revenue",
             "net_revenue": "Net revenue",
             "return_rate": "Return rate (%)",
+            "cogs_expense": "COGS expense",
+            "recoverable_cogs": "Recoverable COGS",
+            "non_recoverable_cogs": "Non-recoverable COGS",
+            "original_shipping_expenses": "Original shipping expenses",
+            "advertising_expenses": "Advertising expenses",
+            "return_shipping_expenses": "Return shipping expenses",
+            "return_related_expenses": "Other return expenses",
+            "other_operating_expenses": "Other operating expenses",
+            "operating_expenses": "Operating expenses",
             "total_costs": "Total costs",
             "net_profit": "Net profit",
             "net_margin": "Net margin (%)",
@@ -176,6 +231,18 @@ TRANSLATIONS = {
             "category": "Category",
             "display_label": "Display label",
         },
+        "accounting_assumption_warning": (
+            "Accounting assumptions applied for missing optional fields: "
+            "returns without refund_amount are assumed fully refunded at net "
+            "sales; missing recoverable_cogs is treated as zero; unprovided "
+            "optional costs are not estimated. See README for details."
+        ),
+        "simulator_missing_completed_examples": (
+            "A return-rate reduction cannot be projected because this data "
+            "contains no completed orders for comparison."
+        ),
+        "actual_values": "Actual results",
+        "projected_values": "Projected results",
         "sim_product": "Product to simulate",
         "slider_price": "Price change",
         "slider_discount": "Maximum allowed discount",
@@ -224,28 +291,6 @@ st.set_page_config(
 )
 
 
-REQUIRED_COLUMNS = [
-    "order_id",
-    "product_name",
-    "quantity",
-    "unit_price",
-    "gross_sales",
-    "discount_amount",
-    "cogs_total",
-    "shipping_cost",
-    "ad_cost",
-    "status",
-]
-NUMERIC_COLUMNS = [
-    "quantity",
-    "unit_price",
-    "gross_sales",
-    "discount_amount",
-    "cogs_total",
-    "shipping_cost",
-    "ad_cost",
-]
-
 @st.cache_data
 def load_default_data(file_path):
     return pd.read_csv(file_path, encoding="utf-8-sig")
@@ -262,102 +307,17 @@ def load_uploaded_data(file_bytes, file_extension, lang="ar"):
 
 
 def validate_order_data(df, lang="ar"):
-    translations = TRANSLATIONS[lang]
-    missing_columns = [column for column in REQUIRED_COLUMNS if column not in df.columns]
-    if missing_columns:
-        raise ValueError(
-            translations["missing_columns"].format(
-                columns=", ".join(missing_columns)
-            )
-        )
-    if df.empty:
-        raise ValueError(translations["empty_file"])
-    if df[["order_id", "product_name", "status"]].isna().any().any():
-        raise ValueError(translations["missing_values"])
-
-    validated = df.copy()
-    for column in NUMERIC_COLUMNS:
-        validated[column] = pd.to_numeric(validated[column], errors="coerce")
-    if validated[NUMERIC_COLUMNS].isna().any().any():
-        raise ValueError(translations["invalid_numeric"])
-
-    status_map = {
-        "مكتمل": "مكتمل",
-        "مرتجع": "مرتجع",
-        TRANSLATIONS["ar"]["completed_status"]: "مكتمل",
-        TRANSLATIONS["ar"]["returned_status"]: "مرتجع",
-        TRANSLATIONS["en"]["completed_status"]: "مكتمل",
-        TRANSLATIONS["en"]["returned_status"]: "مرتجع",
-    }
-    validated["status"] = validated["status"].replace(status_map)
-    valid_statuses = {"مكتمل", "مرتجع"}
-    unexpected_statuses = set(validated["status"].unique()) - valid_statuses
-    if unexpected_statuses:
-        raise ValueError(
-            translations["unknown_status"].format(
-                statuses=", ".join(map(str, unexpected_statuses))
-            )
-        )
-    return validated
-
-
-def analyze_product_profitability(df):
-    completed = df["status"].eq("مكتمل")
-    returned = df["status"].eq("مرتجع")
-    work = df.copy()
-    work["recognized_revenue"] = (
-        work["gross_sales"] - work["discount_amount"]
-    ).where(completed, 0)
-    work["recognized_cogs"] = work["cogs_total"].where(completed, 0)
-    work["completed_quantity"] = work["quantity"].where(completed, 0)
-    work["returned_orders"] = returned.astype(int)
-
-    summary = work.groupby("product_name", as_index=False).agg(
-        total_orders=("order_id", "count"),
-        gross_sales=("gross_sales", "sum"),
-        net_revenue=("recognized_revenue", "sum"),
-        returned_orders=("returned_orders", "sum"),
-        cogs_completed=("recognized_cogs", "sum"),
-        shipping_cost=("shipping_cost", "sum"),
-        ad_cost=("ad_cost", "sum"),
-        completed_quantity=("completed_quantity", "sum"),
-    )
-    summary["return_rate"] = (
-        summary["returned_orders"] / summary["total_orders"] * 100
-    )
-    summary["total_costs"] = (
-        summary["cogs_completed"] + summary["shipping_cost"] + summary["ad_cost"]
-    )
-    summary["net_profit"] = summary["net_revenue"] - summary["total_costs"]
-    summary["net_margin"] = (
-        summary["net_profit"]
-        / summary["net_revenue"].replace(0, np.nan)
-        * 100
-    ).fillna(0)
-    summary["avg_effective_price"] = (
-        summary["net_revenue"]
-        / summary["completed_quantity"].replace(0, np.nan)
-    ).fillna(0)
-
-    columns = [
-        "product_name",
-        "total_orders",
-        "gross_sales",
-        "net_revenue",
-        "return_rate",
-        "total_costs",
-        "net_profit",
-        "net_margin",
-        "avg_effective_price",
-    ]
-    result = (
-        summary[columns]
-        .round(2)
-        .sort_values("net_profit", ascending=True)
-        .reset_index(drop=True)
-    )
-    result.index = range(1, len(result) + 1)
-    return result
+    try:
+        return validate_financial_order_data(df)
+    except FinanceValidationError as exc:
+        translations = TRANSLATIONS[lang]
+        message = translations.get(exc.code, str(exc))
+        if exc.values:
+            try:
+                message = message.format(**exc.values)
+            except KeyError:
+                message = str(exc)
+        raise ValueError(message) from exc
 
 
 def classify_and_plot_matrix(df_summary, lang="ar"):
@@ -456,89 +416,6 @@ def classify_and_plot_matrix(df_summary, lang="ar"):
         margin={"t": 120},
     )
     return df_classified, fig
-
-
-def simulate_pricing_impact(
-    df,
-    product_name,
-    price_change_pct=0.0,
-    new_max_discount_pct=None,
-    return_reduction_pct=0.0,
-    price_elasticity=-1.2,
-    all_products_label="الكل",
-    lang="ar",
-):
-    translations = TRANSLATIONS[lang]
-    if product_name in {"الكل", all_products_label}:
-        selected_df = df.copy()
-    else:
-        selected_df = df.loc[df["product_name"] == product_name].copy()
-    if selected_df.empty:
-        raise ValueError(
-            translations["missing_product"].format(product=product_name)
-        )
-
-    completed = selected_df["status"].eq("مكتمل")
-    returned = selected_df["status"].eq("مرتجع")
-    orig_return_rate = returned.sum() / len(selected_df)
-    current_revenue = (
-        selected_df.loc[completed, "gross_sales"]
-        - selected_df.loc[completed, "discount_amount"]
-    ).sum()
-    current_cogs = selected_df.loc[completed, "cogs_total"].sum()
-    current_shipping_and_ads = (
-        selected_df["shipping_cost"] + selected_df["ad_cost"]
-    ).sum()
-    current_profit = current_revenue - current_cogs - current_shipping_and_ads
-    current_margin = current_profit / current_revenue * 100 if current_revenue > 0 else 0
-
-    demand_multiplier = max(
-        0.1, 1 + price_elasticity * (price_change_pct / 100)
-    )
-    sim_gross = (
-        selected_df["gross_sales"]
-        * (1 + price_change_pct / 100)
-        * demand_multiplier
-    )
-    orig_disc_rate = selected_df["discount_amount"].div(
-        selected_df["gross_sales"].replace(0, np.nan)
-    ).fillna(0)
-    if new_max_discount_pct is None:
-        sim_disc_rate = orig_disc_rate
-    else:
-        sim_disc_rate = orig_disc_rate.clip(upper=new_max_discount_pct / 100)
-    sim_discount = sim_gross * sim_disc_rate
-
-    sim_return_rate = max(0.0, orig_return_rate - return_reduction_pct / 100)
-    sim_completion_rate = 1 - sim_return_rate
-    sim_revenue = (sim_gross - sim_discount).sum() * sim_completion_rate
-    sim_cogs = (
-        selected_df["cogs_total"] * demand_multiplier
-    ).sum() * sim_completion_rate
-    sim_shipping_and_ads = (
-        (selected_df["shipping_cost"] + selected_df["ad_cost"]) * demand_multiplier
-    ).sum()
-    sim_profit = sim_revenue - (sim_cogs + sim_shipping_and_ads)
-    sim_margin = sim_profit / sim_revenue * 100 if sim_revenue > 0 else 0
-
-    return {
-        "product_name": product_name,
-        "current": {
-            "current_revenue": current_revenue,
-            "current_profit": current_profit,
-            "current_margin": current_margin,
-            "current_return_rate": orig_return_rate * 100,
-        },
-        "simulated": {
-            "sim_revenue": sim_revenue,
-            "sim_profit": sim_profit,
-            "sim_margin": sim_margin,
-            "sim_return_rate": sim_return_rate * 100,
-            "sim_cogs": sim_cogs,
-            "sim_shipping_and_ads": sim_shipping_and_ads,
-        },
-        "profit_diff": sim_profit - current_profit,
-    }
 
 
 def get_ai_pricing_advice(
@@ -701,7 +578,16 @@ with st.sidebar:
         type=["csv", "xlsx", "xls"],
         help=translations["file_upload_help"],
     )
-    template = pd.DataFrame(columns=REQUIRED_COLUMNS).to_csv(index=False).encode(
+    optional_columns = (
+        "refund_amount",
+        "recoverable_cogs",
+        "return_shipping_cost",
+        "return_related_expenses",
+        "operating_expenses",
+    )
+    template = pd.DataFrame(
+        columns=(*REQUIRED_COLUMNS, *optional_columns)
+    ).to_csv(index=False).encode(
         "utf-8-sig"
     )
     st.download_button(
@@ -745,22 +631,25 @@ st.caption(
         source=data_source, count=len(orders)
     )
 )
+if accounting_assumptions(orders, DEFAULT_ACCOUNTING_POLICY):
+    st.warning(translations["accounting_assumption_warning"])
 
 liquidity_count = int(
     df_classified["category"].eq(translations["categories"]["drains"]).sum()
 )
+store_summary = calculate_store_profitability(orders)
 kpi_columns = st.columns(4)
 kpi_columns[0].metric(
     translations["kpi_revenue"],
-    f"{df_classified['net_revenue'].sum():,.2f} {translations['currency']}",
+    f"{store_summary['net_revenue']:,.2f} {translations['currency']}",
 )
 kpi_columns[1].metric(
     translations["kpi_profit"],
-    f"{df_classified['net_profit'].sum():,.2f} {translations['currency']}",
+    f"{store_summary['net_profit']:,.2f} {translations['currency']}",
 )
 kpi_columns[2].metric(
     translations["kpi_margin"],
-    f"{df_classified['net_margin'].mean():.2f}%",
+    f"{store_summary['profit_margin']:.2f}%",
 )
 kpi_columns[3].metric(translations["kpi_drains"], f"{liquidity_count}")
 
@@ -779,7 +668,30 @@ with matrix_tab:
         visible_products = df_classified.loc[
             df_classified["category"] == selected_category
         ]
-    display_products = visible_products.rename(
+    display_columns = [
+        "product_name",
+        "total_orders",
+        "gross_sales",
+        "discount_amount",
+        "refunded_revenue",
+        "net_revenue",
+        "return_rate",
+        "cogs_expense",
+        "recoverable_cogs",
+        "non_recoverable_cogs",
+        "original_shipping_expenses",
+        "advertising_expenses",
+        "return_shipping_expenses",
+        "return_related_expenses",
+        "operating_expenses",
+        "total_costs",
+        "net_profit",
+        "net_margin",
+        "avg_effective_price",
+        "category",
+        "display_label",
+    ]
+    display_products = visible_products[display_columns].rename(
         columns=translations["table_headers"]
     )
     number_formats = {
@@ -836,55 +748,69 @@ with simulator_tab:
         format="%.1f",
     )
 
-    simulation = simulate_pricing_impact(
-        orders,
-        selected_product,
-        price_change_pct=price_change,
-        new_max_discount_pct=max_discount,
-        return_reduction_pct=return_reduction,
-        price_elasticity=price_elasticity,
-        all_products_label=translations["all"],
-        lang=lang,
-    )
-    current = simulation["current"]
-    projected = simulation["simulated"]
-    st.caption(
-        translations["current_values"].format(
-            revenue=current["current_revenue"],
-            profit=current["current_profit"],
-            margin=current["current_margin"],
-            currency=translations["currency"],
+    try:
+        simulation = simulate_pricing_impact(
+            orders,
+            selected_product,
+            price_change_pct=price_change,
+            new_max_discount_pct=max_discount,
+            return_reduction_pct=return_reduction,
+            price_elasticity=price_elasticity,
+            all_products_label=translations["all"],
+            lang=lang,
         )
-    )
-    simulation_columns = st.columns(3)
-    simulation_columns[0].metric(
-        translations["sim_revenue"],
-        f"{projected['sim_revenue']:,.2f} {translations['currency']}",
-        delta=translations["delta_currency"].format(
-            value=projected["sim_revenue"] - current["current_revenue"],
-            currency=translations["currency"],
-        ),
-    )
-    simulation_columns[1].metric(
-        translations["sim_profit"],
-        f"{projected['sim_profit']:,.2f} {translations['currency']}",
-        delta=translations["delta_currency"].format(
-            value=simulation["profit_diff"],
-            currency=translations["currency"],
-        ),
-    )
-    simulation_columns[2].metric(
-        translations["sim_margin"],
-        f"{projected['sim_margin']:.2f}%",
-        delta=translations["delta_points"].format(
-            value=projected["sim_margin"] - current["current_margin"]
-        ),
-    )
-    st.caption(
-        translations["expected_returns"].format(
-            rate=projected["sim_return_rate"]
+    except FinanceValidationError as exc:
+        message_key = (
+            "simulator_missing_completed_examples"
+            if exc.code == "simulator_missing_completed_examples"
+            else exc.code
         )
-    )
+        message = translations.get(message_key, str(exc))
+        if exc.values:
+            message = message.format(**exc.values)
+        st.warning(message)
+    else:
+        actual = simulation["actual"]
+        projected = simulation["projected"]
+        st.caption(translations["actual_values"])
+        st.caption(
+            translations["current_values"].format(
+                revenue=actual["revenue"],
+                profit=actual["profit"],
+                margin=actual["margin"],
+                currency=translations["currency"],
+            )
+        )
+        st.caption(translations["projected_values"])
+        simulation_columns = st.columns(3)
+        simulation_columns[0].metric(
+            translations["sim_revenue"],
+            f"{projected['revenue']:,.2f} {translations['currency']}",
+            delta=translations["delta_currency"].format(
+                value=projected["revenue"] - actual["revenue"],
+                currency=translations["currency"],
+            ),
+        )
+        simulation_columns[1].metric(
+            translations["sim_profit"],
+            f"{projected['profit']:,.2f} {translations['currency']}",
+            delta=translations["delta_currency"].format(
+                value=simulation["profit_diff"],
+                currency=translations["currency"],
+            ),
+        )
+        simulation_columns[2].metric(
+            translations["sim_margin"],
+            f"{projected['margin']:.2f}%",
+            delta=translations["delta_points"].format(
+                value=projected["margin"] - actual["margin"]
+            ),
+        )
+        st.caption(
+            translations["expected_returns"].format(
+                rate=projected["return_rate"]
+            )
+        )
 
 with advisor_tab:
     st.markdown(translations["advisor_description"])
