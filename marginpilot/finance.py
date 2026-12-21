@@ -206,8 +206,8 @@ def validate_order_data(df):
     return validated
 
 
-def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
-    """Return visible disclosure messages for legacy or incomplete schemas."""
+def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
+    """Return codes for the assumptions actually applied to this data."""
     assumptions = []
     returned = df["status"].eq(RETURNED_STATUS)
     provided_columns = df.attrs.get("provided_columns", set(df.columns))
@@ -218,46 +218,64 @@ def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
         or df.loc[returned, "refund_amount"].isna().any()
     ):
         if policy.missing_return_refund == "full_net_sales":
-            assumptions.append(
-                "Returned rows without refund_amount are assumed fully refunded "
-                "at gross_sales less discount_amount."
-            )
+            assumptions.append("returned_refund_assumed_full_net_sales")
         elif policy.missing_return_refund == "zero":
-            assumptions.append(
-                "Returned rows without refund_amount are assumed to have no "
-                "merchandise refund."
-            )
+            assumptions.append("returned_refund_assumed_zero")
     if returned.any() and (
         "recoverable_cogs" not in provided_columns
         or "recoverable_cogs" in missing_optional_values
         or df.loc[returned, "recoverable_cogs"].isna().any()
     ):
-        assumptions.append(
-            "Missing recoverable_cogs is treated as zero; returned COGS is "
-            "therefore expensed as non-recoverable."
-        )
-    for column, label in (
-        ("return_shipping_cost", "return shipping costs"),
-        ("return_related_expenses", "other return-related expenses"),
+        assumptions.append("missing_recoverable_cogs_assumed_zero")
+    for column, code in (
+        ("return_shipping_cost", "return_shipping_costs_unprovided"),
+        ("return_related_expenses", "return_related_expenses_unprovided"),
     ):
         if returned.any() and (
             column not in provided_columns
             or column in missing_optional_values
             or df.loc[returned, column].isna().any()
         ):
-            assumptions.append(
-                f"Unprovided {label} are excluded; they are not estimated."
-            )
+            assumptions.append(code)
     if (
         "operating_expenses" not in provided_columns
         or "operating_expenses" in missing_optional_values
         or df["operating_expenses"].isna().any()
     ):
-        assumptions.append(
+        assumptions.append("other_operating_expenses_unprovided")
+    return assumptions
+
+
+def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
+    """Return English disclosures for assumptions applied to this data."""
+    messages = {
+        "returned_refund_assumed_full_net_sales": (
+            "Returned rows without refund_amount are assumed fully refunded "
+            "at gross_sales less discount_amount."
+        ),
+        "returned_refund_assumed_zero": (
+            "Returned rows without refund_amount are assumed to have no "
+            "merchandise refund."
+        ),
+        "missing_recoverable_cogs_assumed_zero": (
+            "Missing recoverable_cogs is treated as zero; returned COGS is "
+            "therefore expensed as non-recoverable."
+        ),
+        "return_shipping_costs_unprovided": (
+            "Unprovided return shipping costs are excluded; they are not estimated."
+        ),
+        "return_related_expenses_unprovided": (
+            "Unprovided other return-related expenses are excluded; they are "
+            "not estimated."
+        ),
+        "other_operating_expenses_unprovided": (
             "Unprovided other operating expenses are excluded; they are not "
             "estimated."
-        )
-    return assumptions
+        ),
+    }
+    return [
+        messages[code] for code in accounting_assumption_codes(df, policy)
+    ]
 
 
 def _effective_refunds(df, policy):
@@ -335,14 +353,16 @@ def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
     rows["other_operating_expenses"] = rows.get(
         "operating_expenses", pd.Series(0.0, index=rows.index)
     )
-    rows["operating_expenses"] = (
+    rows["total_operating_expenses"] = (
         rows["original_shipping_expenses"]
         + rows["advertising_expenses"]
         + rows["return_shipping_expenses"]
         + rows["return_related_expenses"]
         + rows["other_operating_expenses"]
     )
-    rows["total_costs"] = rows["cogs_expense"] + rows["operating_expenses"]
+    rows["total_costs"] = (
+        rows["cogs_expense"] + rows["total_operating_expenses"]
+    )
     rows["net_profit"] = rows["net_revenue"] - rows["total_costs"]
     rows["profit_margin"] = np.where(
         rows["net_revenue"] > 0,
@@ -382,7 +402,7 @@ def _financial_totals(df, policy=DEFAULT_ACCOUNTING_POLICY):
     return_shipping = weighted_sum("return_shipping_expenses", returned)
     return_related = weighted_sum("return_related_expenses", returned)
     other_operating = weighted_sum("other_operating_expenses")
-    operating_expenses = weighted_sum("operating_expenses")
+    operating_expenses = weighted_sum("total_operating_expenses")
     total_costs = weighted_sum("total_costs")
     net_profit = weighted_sum("net_profit")
     total_orders = float(weight.sum())

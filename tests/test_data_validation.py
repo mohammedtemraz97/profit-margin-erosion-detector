@@ -4,6 +4,7 @@ import pytest
 from marginpilot.finance import (
     FinanceValidationError,
     accounting_assumptions,
+    accounting_assumption_codes,
     calculate_store_profitability,
     validate_order_data,
 )
@@ -135,9 +136,17 @@ def test_blank_optional_expenses_become_zero_and_remain_disclosed(base_row, blan
     assert pd.notna(totals["total_costs"])
     assert pd.notna(totals["net_profit"])
     warnings = " ".join(accounting_assumptions(result))
+    assumption_codes = accounting_assumption_codes(result)
     assert "return shipping costs" in warnings
     assert "other return-related expenses" in warnings
     assert "other operating expenses" in warnings
+    assert set(assumption_codes) == {
+        "returned_refund_assumed_full_net_sales",
+        "missing_recoverable_cogs_assumed_zero",
+        "return_shipping_costs_unprovided",
+        "return_related_expenses_unprovided",
+        "other_operating_expenses_unprovided",
+    }
 
 
 def test_mixed_optional_expense_values_keep_amounts_and_zero_only_blanks(base_row):

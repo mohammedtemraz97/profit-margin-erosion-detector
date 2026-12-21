@@ -14,7 +14,7 @@ from marginpilot.finance import (
     DEFAULT_ACCOUNTING_POLICY,
     FinanceValidationError,
     REQUIRED_COLUMNS,
-    accounting_assumptions,
+    accounting_assumption_codes,
     analyze_product_profitability,
     calculate_store_profitability,
     simulate_pricing_impact,
@@ -104,12 +104,28 @@ TRANSLATIONS = {
             "category": "الفئة",
             "display_label": "اسم المنتج للعرض",
         },
-        "accounting_assumption_warning": (
-            "تنبيه محاسبي: طُبقت افتراضات على الحقول الاختيارية غير الموجودة. "
-            "تُعامل المرتجعات بلا مبلغ استرداد كاسترداد كامل لصافي قيمة البيع، "
-            "ويُعامل COGS القابل للاسترداد المفقود كصفر. التكاليف الاختيارية "
-            "غير المقدمة لا تُقدّر. راجع README للتفاصيل."
-        ),
+        "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
+        "accounting_assumption_messages": {
+            "returned_refund_assumed_full_net_sales": (
+                "المرتجعات بلا مبلغ استرداد عوملت كاسترداد كامل لصافي قيمة البيع."
+            ),
+            "returned_refund_assumed_zero": (
+                "المرتجعات بلا مبلغ استرداد عوملت دون استرداد لقيمة البضاعة."
+            ),
+            "missing_recoverable_cogs_assumed_zero": (
+                "COGS القابل للاسترداد غير المقدم عومل كصفر، ولذلك عومل COGS "
+                "المرتجع كمصروف غير قابل للاسترداد."
+            ),
+            "return_shipping_costs_unprovided": (
+                "تكاليف شحن المرتجعات غير المقدمة مستبعدة ولم تُقدّر."
+            ),
+            "return_related_expenses_unprovided": (
+                "المصروفات الأخرى المتعلقة بالمرتجعات غير المقدمة مستبعدة ولم تُقدّر."
+            ),
+            "other_operating_expenses_unprovided": (
+                "المصروفات التشغيلية الأخرى غير المقدمة مستبعدة ولم تُقدّر."
+            ),
+        },
         "simulator_missing_completed_examples": (
             "لا يمكن تقدير أثر خفض المرتجعات لأن البيانات لا تتضمن طلبات مكتملة "
             "للمقارنة."
@@ -118,6 +134,7 @@ TRANSLATIONS = {
         "projected_values": "النتائج المتوقعة",
         "sim_product": "المنتج المراد محاكاته",
         "slider_price": "نسبة تغيير السعر",
+        "apply_discount_cap": "تطبيق سقف أقصى للخصم",
         "slider_discount": "سقف الخصم الأقصى المسموح به",
         "slider_returns": "نسبة تقليص المرتجعات",
         "slider_elasticity": "معامل مرونة الطلب",
@@ -231,12 +248,34 @@ TRANSLATIONS = {
             "category": "Category",
             "display_label": "Display label",
         },
-        "accounting_assumption_warning": (
-            "Accounting assumptions applied for missing optional fields: "
-            "returns without refund_amount are assumed fully refunded at net "
-            "sales; missing recoverable_cogs is treated as zero; unprovided "
-            "optional costs are not estimated. See README for details."
+        "accounting_assumptions_title": (
+            "Accounting assumptions applied to this data:"
         ),
+        "accounting_assumption_messages": {
+            "returned_refund_assumed_full_net_sales": (
+                "Returned rows without refund_amount are assumed fully "
+                "refunded at net sales."
+            ),
+            "returned_refund_assumed_zero": (
+                "Returned rows without refund_amount are assumed to have no "
+                "merchandise refund."
+            ),
+            "missing_recoverable_cogs_assumed_zero": (
+                "Missing recoverable_cogs is treated as zero, so returned "
+                "COGS is expensed as non-recoverable."
+            ),
+            "return_shipping_costs_unprovided": (
+                "Unprovided return shipping costs are excluded and not estimated."
+            ),
+            "return_related_expenses_unprovided": (
+                "Unprovided other return-related expenses are excluded and "
+                "not estimated."
+            ),
+            "other_operating_expenses_unprovided": (
+                "Unprovided other operating expenses are excluded and not "
+                "estimated."
+            ),
+        },
         "simulator_missing_completed_examples": (
             "A return-rate reduction cannot be projected because this data "
             "contains no completed orders for comparison."
@@ -245,6 +284,7 @@ TRANSLATIONS = {
         "projected_values": "Projected results",
         "sim_product": "Product to simulate",
         "slider_price": "Price change",
+        "apply_discount_cap": "Apply a maximum discount cap",
         "slider_discount": "Maximum allowed discount",
         "slider_returns": "Return-rate reduction",
         "slider_elasticity": "Price elasticity",
@@ -631,8 +671,18 @@ st.caption(
         source=data_source, count=len(orders)
     )
 )
-if accounting_assumptions(orders, DEFAULT_ACCOUNTING_POLICY):
-    st.warning(translations["accounting_assumption_warning"])
+assumption_codes = accounting_assumption_codes(
+    orders, DEFAULT_ACCOUNTING_POLICY
+)
+if assumption_codes:
+    assumption_messages = translations["accounting_assumption_messages"]
+    st.warning(
+        translations["accounting_assumptions_title"]
+        + "\n\n"
+        + "\n".join(
+            f"- {assumption_messages[code]}" for code in assumption_codes
+        )
+    )
 
 liquidity_count = int(
     df_classified["category"].eq(translations["categories"]["drains"]).sum()
@@ -723,6 +773,10 @@ with simulator_tab:
         step=1,
         format="%d%%",
     )
+    apply_discount_cap = st.checkbox(
+        translations["apply_discount_cap"],
+        value=False,
+    )
     max_discount = st.slider(
         translations["slider_discount"],
         min_value=0,
@@ -730,6 +784,7 @@ with simulator_tab:
         value=10,
         step=1,
         format="%d%%",
+        disabled=not apply_discount_cap,
     )
     return_reduction = st.slider(
         translations["slider_returns"],
@@ -753,7 +808,9 @@ with simulator_tab:
             orders,
             selected_product,
             price_change_pct=price_change,
-            new_max_discount_pct=max_discount,
+            new_max_discount_pct=(
+                max_discount if apply_discount_cap else None
+            ),
             return_reduction_pct=return_reduction,
             price_elasticity=price_elasticity,
             all_products_label=translations["all"],

@@ -5,6 +5,7 @@ from marginpilot.finance import (
     AccountingPolicy,
     accounting_assumptions,
     analyze_product_profitability,
+    calculate_order_profitability,
     calculate_product_profitability,
     calculate_store_profitability,
     simulate_pricing_impact,
@@ -246,6 +247,31 @@ def test_product_summary_keeps_dashboard_fields_and_unrounded_store_totals():
     assert result.loc[1, "operating_expenses"] == 8
 
 
+def test_reusing_calculated_rows_does_not_double_count_operating_expenses():
+    data = frame(
+        order(
+            gross_sales=100,
+            cogs_total=20,
+            shipping_cost=5,
+            ad_cost=3,
+            operating_expenses=7,
+        )
+    )
+
+    calculated_rows = calculate_order_profitability(data)
+    first = calculate_store_profitability(data)
+    reused = calculate_store_profitability(calculated_rows)
+
+    assert calculated_rows.loc[0, "operating_expenses"] == 7
+    assert calculated_rows.loc[0, "total_operating_expenses"] == 15
+    assert first["operating_expenses"] == 15
+    assert first["total_costs"] == 35
+    assert first["net_profit"] == 65
+    assert reused["operating_expenses"] == first["operating_expenses"]
+    assert reused["total_costs"] == first["total_costs"]
+    assert reused["net_profit"] == first["net_profit"]
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -297,6 +323,25 @@ def test_simulator_reports_actual_and_projected_scenarios(changes):
         assert result["projected"]["revenue"] > result["actual"]["revenue"]
     if changes["new_max_discount_pct"] == 10:
         assert result["projected"]["revenue"] > result["actual"]["revenue"]
+
+
+def test_simulator_default_is_neutral_and_reconciles_with_actual_baseline():
+    data = frame(
+        order(
+            gross_sales=100,
+            discount_amount=20,
+            cogs_total=40,
+            shipping_cost=5,
+            ad_cost=3,
+        )
+    )
+
+    result = simulate_pricing_impact(data, "Widget")
+    baseline = calculate_store_profitability(data)
+
+    assert result["projected"]["profit"] == pytest.approx(baseline["net_profit"])
+    assert result["projected"]["revenue"] == pytest.approx(baseline["net_revenue"])
+    assert result["projected"]["margin"] == pytest.approx(baseline["profit_margin"])
 
 
 def test_simulator_return_reduction_reweights_costs_and_returns():

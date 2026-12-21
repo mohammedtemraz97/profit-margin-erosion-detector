@@ -78,9 +78,9 @@ The figures below are outputs from `margin_detector.ipynb`. Monetary values are 
 - يعرض تحليل الطلبات المكتملة متوسط خصم 28.14%، ومتوسط ربح للطلب -13.83، و99 طلباً خاسراً لـ **ساعة ذكية رياضية**. أما **شاحن متنقل** فيعرض 27.69%، و-27.64، و120 طلباً خاسراً، على الترتيب.
 - يختبر سيناريو التسعير في الدفتر زيادة سعر **ساعة ذكية رياضية** بنسبة 8%، وحداً أقصى للخصم قدره 10%، وخفضاً للمرتجعات بمقدار 10 نقاط مئوية. وبافتراض أن COGS للمرتجع غير قابل للاسترداد ما لم يُذكر خلاف ذلك، يقدّر تغير الربح من -28,914.78 إلى -1,255.49 (زيادة قدرها +27,659.29)، وتغير نسبة المرتجعات من 33.33% إلى 23.33%.
 
-**Important:** The profitability-summary figures (such as 210 orders and -7,889.78 for **ساعة ذكية رياضية**) include returned orders, while the "completed orders" figures exclude them; therefore, the figures differ.
+**Important:** The profitability-summary figures (such as 210 orders and -28,914.78 for **ساعة ذكية رياضية**) include returned orders, while the "completed orders" figures exclude them; therefore, the figures differ.
 
-**مهم:** تشمل أرقام ملخص الربحية (مثل 210 طلبات و-7,889.78 لـ **ساعة ذكية رياضية**) الطلبات المرتجعة، بينما تستثنيها أرقام "الطلبات المكتملة"؛ لذلك تختلف الأرقام.
+**مهم:** تشمل أرقام ملخص الربحية (مثل 210 طلبات و-28,914.78 لـ **ساعة ذكية رياضية**) الطلبات المرتجعة، بينما تستثنيها أرقام "الطلبات المكتملة"؛ لذلك تختلف الأرقام.
 
 ## Main recommendation / التوصية الرئيسية
 
