@@ -60,6 +60,7 @@ def test_repeated_order_id_is_allowed_and_order_shipping_counted_once():
     assert store["operating_expenses"] == 15
     assert store["order_count"] == 1
     assert store["total_orders"] == 1
+    assert store["total_line_items"] == 2
 
 
 def test_order_fees_are_not_allocated_to_products():
@@ -425,3 +426,83 @@ def test_policy_default_applies_only_where_scope_is_blank():
 
     assert set(rows.loc["A", "shipping_cost_scope"]) == {"line"}
     assert set(rows.loc["B", "shipping_cost_scope"]) == {"order"}
+
+
+def test_total_orders_counts_unique_order_ids_and_line_items_counts_lines():
+    data = pd.DataFrame([
+        line("A", "Widget"),
+        line("A", "Gadget"),
+        line("S", "Widget"),
+    ])
+    store = calculate_store_profitability(data)
+
+    assert store["total_orders"] == 2
+    assert store["total_line_items"] == 3
+    assert store["order_count"] == 2
+
+
+def test_fully_returned_order_is_counted_as_returned_order():
+    data = frame(
+        line("F", "Widget", status="Returned"),
+        line("F", "Gadget", status="Returned"),
+    )
+    store = calculate_store_profitability(data)
+
+    assert store["returned_orders"] == 1
+    assert store["partially_returned_orders"] == 0
+    assert store["order_return_rate"] == pytest.approx(100)
+    assert store["line_return_rate"] == pytest.approx(100)
+
+
+def test_partially_returned_order_is_separated_from_order_return_rate():
+    data = frame(
+        line("P", "Widget", status="Completed"),
+        line("P", "Gadget", status="Returned"),
+        line("Q", "Widget", status="Completed"),
+    )
+    store = calculate_store_profitability(data)
+
+    assert store["total_orders"] == 2
+    assert store["returned_orders"] == 0
+    assert store["partially_returned_orders"] == 1
+    assert store["order_return_rate"] == pytest.approx(0)
+    assert store["partial_return_order_rate"] == pytest.approx(50)
+    assert store["total_line_items"] == 3
+    assert store["line_return_rate"] == pytest.approx(100 / 3)
+
+
+def test_partial_return_keeps_per_line_refund_and_cogs_treatment():
+    data = frame(
+        line("P", "Widget", status="Completed", gross=100, cogs=40),
+        line("P", "Gadget", status="Returned", gross=60, cogs=30),
+    )
+    store = calculate_store_profitability(data)
+
+    assert store["refunded_revenue"] == 60
+    assert store["cogs_expense"] == 70
+    assert store["net_profit"] == 30
+
+
+def test_legacy_data_without_order_id_treats_each_row_as_an_order():
+    raw = pd.DataFrame([
+        {k: v for k, v in line("x", "Widget", status="Returned").items() if k != "order_id"},
+        {k: v for k, v in line("y", "Gadget").items() if k != "order_id"},
+    ])
+    validated = validate_order_data(raw)
+    store = calculate_store_profitability(raw)
+
+    assert "order_id_generated" in accounting_assumption_codes(validated)
+    assert store["total_orders"] == 2
+    assert store["total_line_items"] == 2
+    assert store["return_rate"] == pytest.approx(50)
+    assert store["order_return_rate"] == pytest.approx(50)
+
+
+def test_sample_dataset_order_and_line_counts():
+    data = validate_order_data(pd.read_csv(SAMPLE, encoding="utf-8-sig"))
+    store = calculate_store_profitability(data)
+
+    assert store["total_orders"] == 800
+    assert store["total_line_items"] == 800
+    assert store["return_rate"] == pytest.approx(143 / 800 * 100)
+    assert store["order_return_rate"] == pytest.approx(143 / 800 * 100)
