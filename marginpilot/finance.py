@@ -18,7 +18,6 @@ import pandas as pd
 
 
 REQUIRED_COLUMNS = (
-    "order_id",
     "product_name",
     "quantity",
     "unit_price",
@@ -118,6 +117,9 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
     missing_optional_values = set(df.attrs.get("missing_optional_values", set()))
     validated = df.copy()
     validated.attrs["provided_columns"] = provided_columns
+    if "order_id" not in validated.columns:
+        # Legacy single-line files: every row is its own order.
+        validated["order_id"] = [f"ROW-{i}" for i in range(1, len(validated) + 1)]
     if validated[["order_id", "product_name", "status"]].isna().any().any():
         raise FinanceValidationError("missing_values")
 
@@ -340,6 +342,8 @@ def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
         or df["operating_expenses"].isna().any()
     ):
         assumptions.append("other_operating_expenses_unprovided")
+    if "order_id" not in provided_columns:
+        assumptions.append("order_id_generated")
     multi_line = df.groupby("order_id")["order_id"].transform("size").gt(1).any()
     if multi_line and (
         "shipping_cost_scope" not in provided_columns
@@ -374,6 +378,10 @@ def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
         "other_operating_expenses_unprovided": (
             "Unprovided other operating expenses are excluded; they are not "
             "estimated."
+        ),
+        "order_id_generated": (
+            "order_id is absent; each row is treated as its own order "
+            "(legacy single-line data)."
         ),
         "multi_line_cost_scope_defaulted": (
             "Multi-line orders use default cost scopes (shipping_cost at order "
@@ -527,6 +535,29 @@ def _order_fee_breakdown(rows):
     }
 
 
+def _order_return_metrics(rows):
+    """Count orders by return outcome (unweighted).
+
+    A fully returned order has every line returned. A partially returned order
+    has some, but not all, lines returned; each returned line keeps its own
+    refund, COGS and shipping-refund treatment.
+    """
+    returned = rows["status"].eq(RETURNED_STATUS)
+    grouped = returned.groupby(rows["order_id"])
+    all_returned = grouped.all()
+    any_returned = grouped.any()
+    total = int(len(all_returned))
+    full = int(all_returned.sum())
+    partial = int((any_returned & ~all_returned).sum())
+    return {
+        "total_orders": total,
+        "returned_orders": full,
+        "partially_returned_orders": partial,
+        "order_return_rate": full / total * 100 if total else 0.0,
+        "partial_return_order_rate": partial / total * 100 if total else 0.0,
+    }
+
+
 def _financial_totals(rows, order_fees=None, order_weight=0.0):
     """Compute unrounded totals for a set of line rows.
 
@@ -564,20 +595,22 @@ def _financial_totals(rows, order_fees=None, order_weight=0.0):
     )
     total_costs = cogs_expense + operating
     net_profit = net_revenue - total_costs
-    total_orders = float(weight.sum())
+    total_line_items = float(weight.sum())
     return_rate = (
-        float(weight.where(returned, 0).sum() / total_orders * 100)
-        if total_orders
+        float(weight.where(returned, 0).sum() / total_line_items * 100)
+        if total_line_items
         else 0.0
     )
+    order_metrics = _order_return_metrics(rows)
     completed_quantity = float((rows["quantity"].where(completed, 0) * weight).sum())
     margin = net_profit / net_revenue * 100 if net_revenue > 0 else 0.0
     avg_effective_price = (
         net_revenue / completed_quantity if completed_quantity > 0 else 0.0
     )
     return {
-        "total_orders": total_orders,
-        "order_count": int(rows["order_id"].nunique()),
+        "total_line_items": total_line_items,
+        **order_metrics,
+        "order_count": order_metrics["total_orders"],
         "gross_revenue": gross_revenue,
         "gross_sales": gross_revenue,
         "discount_amount": discounts,
@@ -600,6 +633,7 @@ def _financial_totals(rows, order_fees=None, order_weight=0.0):
         "profit_margin": margin,
         "net_margin": margin,
         "return_rate": return_rate,
+        "line_return_rate": return_rate,
         "avg_effective_price": avg_effective_price,
         "unallocated_order_fees": fees["net"] * ow,
     }
