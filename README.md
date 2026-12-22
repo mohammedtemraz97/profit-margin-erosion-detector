@@ -21,7 +21,8 @@ The shared calculation engine in `marginpilot/finance.py` uses these formulas:
 - **Net revenue** = gross revenue − discounts − refunded revenue.
 - **COGS expense** = completed-order COGS + returned-order COGS − recoverable returned inventory.
 - **Operating expenses** = original shipping + advertising + return shipping + other return-related expenses + optional other operating expenses.
-- **Net profit** = net revenue − COGS expense − operating expenses.
+- **Product net profit** = the product's net revenue − its COGS expense − its line-level operating expenses. Order-level fees are never allocated to products.
+- **Store net profit** = sum of product net profits − net unallocated order fees. Equivalently, store net profit = net revenue − COGS expense − all operating expenses (line-level and order-level).
 - **Profit margin** = total net profit ÷ total net revenue × 100. Store margin is calculated from store totals, not from the unweighted average of product margins; it is shown as 0 when net revenue is zero.
 
 ### Returns policy / سياسة المرتجعات
@@ -34,6 +35,32 @@ The default policy treats returns as expenses while keeping refunds and inventor
 - Optional `operating_expenses` adds other operating costs. Missing optional cost columns are excluded, not estimated, and the dashboard flags that assumption.
 
 The existing CSV/Excel columns remain valid. These columns are optional: `refund_amount`, `recoverable_cogs`, `return_shipping_cost`, `return_related_expenses`, and `operating_expenses`. `AccountingPolicy` supports explicit missing-refund behavior (`full_net_sales`, `zero`, or `error`); the default is `full_net_sales`. Accounting conventions vary by store, so verify assumptions and populate optional values before relying on results.
+
+### Multi-line orders / الطلبات متعددة البنود
+
+An `order_id` may repeat when an order has several lines. Each line is an independent row with its own status (`Completed` or `Returned`), so an order can contain both completed and returned lines.
+
+Each scoped cost field (`shipping_cost`, `ad_cost`, `return_shipping_cost`, `return_related_expenses`, `operating_expenses`) has its own optional scope column, `<field>_scope`, with the values `line` or `order`:
+
+- **`line`**: the cost belongs to that line and is charged to its product.
+- **`order`**: the cost is charged once per order and is not allocated to products. All lines of the same order must carry the same value for that field.
+
+For orders with more than one line, the defaults are `shipping_cost` = `order` and `ad_cost` = `line`. Other fields default to `line`. Blank scope cells use the default, and an explicit scope takes priority over it. Single-line orders default to `line` for every field, so existing single-line data is unchanged. `AccountingPolicy.multi_line_cost_scopes` changes these defaults for a store. All lines of one order must share the same scope for each field.
+
+Shipping refunds are explicit and never assumed. The optional `shipping_refund_amount` column records a refund from the shipping carrier on returned lines. It reduces shipping expense (not revenue), follows the scope of `shipping_cost`, and cannot exceed the original shipping cost (per line, or per order when order-scoped). Refunding shipping fees to customers is outside the current model.
+
+The store's order-level fees are counted once per order and are shown separately as unallocated order fees. The dashboard displays them under the store KPIs.
+
+الطلبات متعددة البنود: يمكن أن يتكرر `order_id` عند احتواء الطلب على عدة بنود. كل بند صف مستقل بحالته (`مكتمل` أو `مرتجع`)، فقد يحتوي الطلب على بنود مكتملة وأخرى مرتجعة.
+
+لكل حقل تكلفة قابل للتحديد عمود نطاق اختياري `<field>_scope` بالقيمتين `line` أو `order`: `line` تكلفة تخص البند وتُحمَّل على منتجه، و`order` تكلفة تُحسب مرة واحدة للطلب ولا تُوزع على المنتجات، ويجب أن تحمل جميع بنود الطلب القيمة نفسها لهذا الحقل.
+
+للطلبات متعددة البنود الافتراضي هو `shipping_cost` = `order` و`ad_cost` = `line`، وبقية الحقول `line`. الخانات الفارغة تستخدم الافتراضي، والنطاق الصريح له الأولوية. الطلبات أحادية البند تستخدم `line` لكل الحقول فتبقى البيانات القديمة كما هي. يمكن تغيير هذه الافتراضات لكل متجر عبر `AccountingPolicy.multi_line_cost_scopes`. ويجب أن يتطابق نطاق الحقل الواحد لجميع بنود الطلب.
+
+استرداد رسوم الشحن صريح ولا يُفترض تلقائياً. العمود الاختياري `shipping_refund_amount` يسجل استرداداً من شركة الشحن على البنود المرتجعة، ويُخفض مصروف الشحن (لا الإيراد)، ويتبع نطاق `shipping_cost`، ولا يتجاوز قيمة الشحن الأصلي (لكل بند، أو لكل طلب عند كون الشحن على مستوى الطلب). استرداد رسوم الشحن للعميل خارج النموذج الحالي.
+
+تُحسب رسوم الطلب غير الموزعة مرة واحدة لكل طلب، وتظهر منفصلة ضمن مؤشرات المتجر في لوحة المعلومات.
+
 
 The pricing simulator reports actual and projected results separately and calculates both through the same engine. A no-change scenario with no discount-cap change reproduces the actual baseline. Projections reweight the observed completed and returned rows using a simple constant price-elasticity assumption (default `-1.2`); they are scenarios, not forecasts. A reduction in returns cannot be estimated if the selected data contains no completed orders.
 

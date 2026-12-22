@@ -44,6 +44,11 @@ TRANSLATIONS = {
         "invalid_financial": "توجد قيمة مالية غير صالحة في الحقل: {field}.",
         "invalid_recoverable_cogs": "يجب أن تكون قيمة COGS القابلة للاسترداد بين صفر وإجمالي COGS للمرتجع فقط.",
         "missing_refund_amount": "يلزم إدخال مبلغ الاسترداد للمرتجعات وفق سياسة المحاسبة الحالية.",
+        "invalid_cost_scope": "قيمة نطاق التكلفة غير صالحة في الحقل: {field}. القيم المسموحة: line أو order.",
+        "mixed_cost_scope": "يجب أن يكون نطاق التكلفة {field} متطابقاً لجميع بنود الطلب الواحد.",
+        "order_cost_inconsistent": "قيمة التكلفة على مستوى الطلب {field} مختلفة بين بنود الطلب نفسه.",
+        "shipping_refund_exceeds_cost": "استرداد الشحن يتجاوز مصروف الشحن الأصلي.",
+        "order_return_cost_without_return": "تكلفة {field} على مستوى الطلب تتطلب بنداً مرتجعاً في الطلب نفسه.",
         "unknown_status": "حالات الطلب غير معروفة: {statuses}",
         "no_default_data": "لم يتم رفع ملف، ولم يُعثر على store_orders.csv بجانب app.py.",
         "load_error": "تعذر تحميل بيانات الطلبات",
@@ -106,6 +111,9 @@ TRANSLATIONS = {
         },
         "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
         "accounting_assumption_messages": {
+        "multi_line_cost_scope_defaulted": (
+            "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
+        ),
             "returned_refund_assumed_full_net_sales": (
                 "المرتجعات بلا مبلغ استرداد عوملت كاسترداد كامل لصافي قيمة البيع."
             ),
@@ -132,6 +140,7 @@ TRANSLATIONS = {
         ),
         "actual_values": "النتائج الفعلية",
         "projected_values": "النتائج المتوقعة",
+        "unallocated_fees_note": "رسوم الطلبات غير الموزعة: {value:,.2f} {currency}. تُحسب ضمن ربح المتجر ولا تظهر في أرباح المنتجات.",
         "sim_product": "المنتج المراد محاكاته",
         "slider_price": "نسبة تغيير السعر",
         "apply_discount_cap": "تطبيق سقف أقصى للخصم",
@@ -188,6 +197,11 @@ TRANSLATIONS = {
         "invalid_financial": "Invalid financial value in field: {field}.",
         "invalid_recoverable_cogs": "Recoverable COGS must be between zero and total COGS, and applies only to returned rows.",
         "missing_refund_amount": "A refund amount is required for returned rows under the current accounting policy.",
+        "invalid_cost_scope": "Invalid cost scope in field: {field}. Allowed values: line or order.",
+        "mixed_cost_scope": "The {field} cost scope must be the same for all lines of an order.",
+        "order_cost_inconsistent": "Order-level {field} has different values across lines of the same order.",
+        "shipping_refund_exceeds_cost": "A shipping refund cannot exceed the original shipping cost.",
+        "order_return_cost_without_return": "Order-level {field} requires a returned line in the same order.",
         "unknown_status": "Unrecognized order statuses: {statuses}",
         "no_default_data": "No file was uploaded and store_orders.csv was not found beside app.py.",
         "load_error": "Could not load order data",
@@ -252,6 +266,9 @@ TRANSLATIONS = {
             "Accounting assumptions applied to this data:"
         ),
         "accounting_assumption_messages": {
+        "multi_line_cost_scope_defaulted": (
+            "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
+        ),
             "returned_refund_assumed_full_net_sales": (
                 "Returned rows without refund_amount are assumed fully "
                 "refunded at net sales."
@@ -282,6 +299,7 @@ TRANSLATIONS = {
         ),
         "actual_values": "Actual results",
         "projected_values": "Projected results",
+        "unallocated_fees_note": "Unallocated order fees: {value:,.2f} {currency}. Included in store profit, not in product profit.",
         "sim_product": "Product to simulate",
         "slider_price": "Price change",
         "apply_discount_cap": "Apply a maximum discount cap",
@@ -624,6 +642,12 @@ with st.sidebar:
         "return_shipping_cost",
         "return_related_expenses",
         "operating_expenses",
+        "shipping_refund_amount",
+        "shipping_cost_scope",
+        "ad_cost_scope",
+        "return_shipping_cost_scope",
+        "return_related_expenses_scope",
+        "operating_expenses_scope",
     )
     template = pd.DataFrame(
         columns=(*REQUIRED_COLUMNS, *optional_columns)
@@ -702,6 +726,13 @@ kpi_columns[2].metric(
     f"{store_summary['profit_margin']:.2f}%",
 )
 kpi_columns[3].metric(translations["kpi_drains"], f"{liquidity_count}")
+if store_summary["unallocated_order_fees"] != 0:
+    st.caption(
+        translations["unallocated_fees_note"].format(
+            value=store_summary["unallocated_order_fees"],
+            currency=translations["currency"],
+        )
+    )
 
 matrix_tab, simulator_tab, advisor_tab = st.tabs(translations["tabs"])
 
