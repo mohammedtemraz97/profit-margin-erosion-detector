@@ -1,10 +1,13 @@
 """Validated financial calculations shared by the dashboard and tests.
 
-Amounts are in the input file's currency and are calculated per input row
-(typically an order line). Refunds reduce revenue; they are never also charged
-as an expense. Returned COGS is charged once, net of explicitly recoverable
-inventory. Optional expense columns default to zero and are reported as
-assumptions when absent.
+Input rows are order lines. An ``order_id`` may repeat when an order has several
+lines. Each scoped cost field is charged either:
+
+- ``line``: to that line, and therefore to its product; or
+- ``order``: once per order, and not allocated to any product.
+
+Store profit equals the sum of product profits minus net unallocated order fees.
+Amounts are in the input file's currency.
 """
 
 from dataclasses import dataclass
@@ -41,9 +44,19 @@ OPTIONAL_NUMERIC_COLUMNS = (
     "return_shipping_cost",
     "return_related_expenses",
     "operating_expenses",
+    "shipping_refund_amount",
 )
+SCOPED_COST_FIELDS = (
+    "shipping_cost",
+    "ad_cost",
+    "return_shipping_cost",
+    "return_related_expenses",
+    "operating_expenses",
+)
+COST_SCOPES = ("line", "order")
 COMPLETED_STATUS = "مكتمل"
 RETURNED_STATUS = "مرتجع"
+ALL_PRODUCTS_LABELS = ("الكل", "All")
 
 
 class FinanceValidationError(ValueError):
@@ -57,24 +70,40 @@ class FinanceValidationError(ValueError):
 
 @dataclass(frozen=True)
 class AccountingPolicy:
-    """Configurable fallbacks for accounting fields absent from legacy files.
+    """Configurable accounting defaults.
 
-    The default assumes a returned order's merchandise was fully refunded
-    unless an explicit refund is supplied. Unknown inventory recovery defaults
-    to zero recoverable COGS (the remainder is expensed). Other optional costs
-    are excluded when absent and surfaced by ``accounting_assumptions``.
+    ``missing_return_refund`` controls returned rows without ``refund_amount``.
+    ``multi_line_cost_scopes`` gives the default scope per cost field for orders
+    with more than one line. Single-line orders always default to ``line``.
+    Shipping refunds are never assumed; they must be supplied explicitly.
     """
 
     missing_return_refund: Literal["full_net_sales", "zero", "error"] = (
         "full_net_sales"
     )
+    multi_line_cost_scopes: tuple = (
+        ("shipping_cost", "order"),
+        ("ad_cost", "line"),
+    )
+
+    def multi_line_scope(self, field):
+        return dict(self.multi_line_cost_scopes).get(field, "line")
 
 
 DEFAULT_ACCOUNTING_POLICY = AccountingPolicy()
+_ZERO_ORDER_FEES = {
+    "order_shipping_expenses": 0.0,
+    "order_shipping_refunds": 0.0,
+    "order_advertising_expenses": 0.0,
+    "order_return_shipping_expenses": 0.0,
+    "order_return_related_expenses": 0.0,
+    "order_operating_expenses": 0.0,
+    "net": 0.0,
+}
 
 
-def validate_order_data(df):
-    """Normalize statuses and validate required and optional financial inputs."""
+def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
+    """Normalize statuses, resolve cost scopes, and validate financial inputs."""
     if not isinstance(df, pd.DataFrame):
         raise FinanceValidationError("invalid_file")
     missing_columns = [column for column in REQUIRED_COLUMNS if column not in df]
@@ -85,13 +114,10 @@ def validate_order_data(df):
     if df.empty:
         raise FinanceValidationError("empty_file")
 
-    provided_columns = df.attrs.get("provided_columns", set(df.columns))
-    missing_optional_values = set(
-        df.attrs.get("missing_optional_values", set())
-    )
+    provided_columns = set(df.attrs.get("provided_columns", set(df.columns)))
+    missing_optional_values = set(df.attrs.get("missing_optional_values", set()))
     validated = df.copy()
-    validated.attrs["provided_columns"] = set(provided_columns)
-    validated.attrs["missing_optional_values"] = missing_optional_values
+    validated.attrs["provided_columns"] = provided_columns
     if validated[["order_id", "product_name", "status"]].isna().any().any():
         raise FinanceValidationError("missing_values")
 
@@ -102,28 +128,22 @@ def validate_order_data(df):
         original = validated[column]
         numeric = pd.to_numeric(original, errors="coerce")
         if column in OPTIONAL_NUMERIC_COLUMNS:
-            if original.isna().any() or original.astype(str).str.strip().eq("").any():
+            blank = original.isna() | original.astype(str).str.strip().eq("")
+            if blank.any():
                 missing_optional_values.add(column)
-            nonempty = original.notna() & original.astype(str).str.strip().ne("")
-            if (nonempty & numeric.isna()).any():
-                raise FinanceValidationError(
-                    "invalid_numeric", {"field": column}
-                )
+            if ((~blank) & numeric.isna()).any():
+                raise FinanceValidationError("invalid_numeric", {"field": column})
         validated[column] = numeric
-    if "recoverable_cogs" in validated:
-        invalid_recovery = (
-            validated["recoverable_cogs"].notna()
-            & validated["recoverable_cogs"].lt(0)
-        )
-        if invalid_recovery.any():
-            raise FinanceValidationError(
-                "invalid_recoverable_cogs", {"field": "recoverable_cogs"}
-            )
     required_numeric = validated[list(NUMERIC_COLUMNS)]
     if required_numeric.isna().any().any() or not np.isfinite(
         required_numeric.to_numpy(dtype=float)
     ).all():
         raise FinanceValidationError("invalid_numeric")
+
+    if "recoverable_cogs" in validated and validated["recoverable_cogs"].lt(0).any():
+        raise FinanceValidationError(
+            "invalid_recoverable_cogs", {"field": "recoverable_cogs"}
+        )
 
     status_map = {
         "مكتمل": COMPLETED_STATUS,
@@ -139,34 +159,23 @@ def validate_order_data(df):
     if unexpected_statuses:
         raise FinanceValidationError(
             "unknown_status",
-            {
-                "statuses": ", ".join(
-                    sorted(map(str, unexpected_statuses))
-                )
-            },
+            {"statuses": ", ".join(sorted(map(str, unexpected_statuses)))},
         )
 
     for column in numeric_columns:
         values = validated[column].dropna().to_numpy(dtype=float)
         if not np.isfinite(values).all():
-            raise FinanceValidationError("invalid_financial")
+            raise FinanceValidationError("invalid_financial", {"field": column})
         if (values < 0).any():
-            raise FinanceValidationError(
-                "invalid_financial", {"field": column}
-            )
+            raise FinanceValidationError("invalid_financial", {"field": column})
 
     if (validated["discount_amount"] > validated["gross_sales"]).any():
         raise FinanceValidationError(
             "invalid_financial", {"field": "discount_amount"}
         )
-
     net_sales = validated["gross_sales"] - validated["discount_amount"]
     if "refund_amount" in validated:
-        invalid_refunds = (
-            validated["refund_amount"].notna()
-            & (validated["refund_amount"] > net_sales)
-        )
-        if invalid_refunds.any():
+        if (validated["refund_amount"].notna() & (validated["refund_amount"] > net_sales)).any():
             raise FinanceValidationError(
                 "invalid_financial", {"field": "refund_amount"}
             )
@@ -175,35 +184,123 @@ def validate_order_data(df):
         validated["recoverable_cogs"] = validated["recoverable_cogs"].fillna(0)
     else:
         validated["recoverable_cogs"] = 0.0
-    for column in (
-        "return_shipping_cost",
-        "return_related_expenses",
-        "operating_expenses",
-    ):
-        if column in validated:
-            validated[column] = validated[column].fillna(0.0)
-    invalid_recovery = (
-        (validated["recoverable_cogs"] > validated["cogs_total"])
-        | (
-            validated["recoverable_cogs"].gt(0)
-            & validated["status"].ne(RETURNED_STATUS)
-        )
+    returned = validated["status"].eq(RETURNED_STATUS)
+    invalid_recovery = (validated["recoverable_cogs"] > validated["cogs_total"]) | (
+        validated["recoverable_cogs"].gt(0) & ~returned
     )
     if invalid_recovery.any():
         raise FinanceValidationError(
             "invalid_recoverable_cogs", {"field": "recoverable_cogs"}
         )
-    for column in ("return_shipping_cost", "return_related_expenses"):
-        if column in validated and (
-            validated[column].fillna(0).gt(0)
-            & validated["status"].ne(RETURNED_STATUS)
-        ).any():
-            raise FinanceValidationError(
-                "invalid_financial", {"field": column}
-            )
+
+    _resolve_cost_scopes(validated, policy)
+    _validate_order_scope_values(validated)
+    _validate_return_costs(validated)
+    _validate_shipping_refunds(validated)
+
+    for column in (
+        "return_shipping_cost",
+        "return_related_expenses",
+        "operating_expenses",
+        "shipping_refund_amount",
+    ):
+        if column in validated:
+            validated[column] = validated[column].fillna(0.0)
 
     validated.attrs["missing_optional_values"] = missing_optional_values
     return validated
+
+
+def _resolve_cost_scopes(validated, policy):
+    """Set an explicit ``<field>_scope`` column for every scoped cost field.
+
+    Blank scope cells take the policy default (``line`` for single-line orders).
+    All lines of one order must agree on the scope of each field.
+    """
+    order_ids = validated["order_id"]
+    multi_line = order_ids.groupby(order_ids).transform("size").gt(1)
+    for field in SCOPED_COST_FIELDS:
+        column = f"{field}_scope"
+        if column in validated:
+            raw = validated[column]
+            text = raw.where(raw.notna(), "").astype(str).str.strip().str.lower()
+            blank = text.eq("")
+            if (~blank & ~text.isin(COST_SCOPES)).any():
+                raise FinanceValidationError("invalid_cost_scope", {"field": field})
+            explicit = text.where(~blank)
+        else:
+            explicit = pd.Series(np.nan, index=validated.index, dtype=object)
+        default = pd.Series(
+            np.where(multi_line, policy.multi_line_scope(field), "line"),
+            index=validated.index,
+            dtype=object,
+        )
+        resolved = explicit.astype(object).fillna(default)
+        if resolved.groupby(order_ids).nunique().gt(1).any():
+            raise FinanceValidationError("mixed_cost_scope", {"field": field})
+        validated[column] = resolved
+
+
+def _validate_order_scope_values(validated):
+    """Order-scope costs must have one value per order (they are charged once)."""
+    order_ids = validated["order_id"]
+    for field in SCOPED_COST_FIELDS:
+        if field not in validated:
+            continue
+        values = validated[field].where(validated[f"{field}_scope"].eq("order")).dropna()
+        if values.empty:
+            continue
+        distinct = values.groupby(order_ids.loc[values.index]).nunique()
+        if distinct.gt(1).any():
+            raise FinanceValidationError("order_cost_inconsistent", {"field": field})
+
+
+def _validate_return_costs(validated):
+    returned = validated["status"].eq(RETURNED_STATUS)
+    order_ids = validated["order_id"]
+    order_has_return = returned.groupby(order_ids).any()
+    for field in ("return_shipping_cost", "return_related_expenses"):
+        if field not in validated:
+            continue
+        values = validated[field].fillna(0.0)
+        scope = validated[f"{field}_scope"]
+        if (values.gt(0) & scope.eq("line") & ~returned).any():
+            raise FinanceValidationError("invalid_financial", {"field": field})
+        order_values = values.where(scope.eq("order"), 0.0).groupby(order_ids).max()
+        unsupported = order_values.gt(0) & ~order_has_return.reindex(
+            order_values.index, fill_value=False
+        )
+        if unsupported.any():
+            raise FinanceValidationError(
+                "order_return_cost_without_return", {"field": field}
+            )
+
+
+def _validate_shipping_refunds(validated):
+    """Shipping refunds are explicit, apply only to returned lines, and cannot
+    exceed the original shipping cost (per line, or per order when order-scoped)."""
+    if "shipping_refund_amount" not in validated:
+        return
+    refund = validated["shipping_refund_amount"].fillna(0.0)
+    returned = validated["status"].eq(RETURNED_STATUS)
+    if (refund.gt(0) & ~returned).any():
+        raise FinanceValidationError(
+            "invalid_financial", {"field": "shipping_refund_amount"}
+        )
+    scope = validated["shipping_cost_scope"]
+    order_ids = validated["order_id"]
+    if (scope.eq("line") & refund.gt(validated["shipping_cost"])).any():
+        raise FinanceValidationError(
+            "shipping_refund_exceeds_cost", {"field": "shipping_refund_amount"}
+        )
+    order_refund = refund.where(scope.eq("order"), 0.0).groupby(order_ids).sum()
+    order_cost = (
+        validated["shipping_cost"].where(scope.eq("order"), 0.0).groupby(order_ids).max()
+    )
+    if order_refund.gt(order_cost.reindex(order_refund.index, fill_value=0.0)).any():
+        raise FinanceValidationError(
+            "shipping_refund_exceeds_cost", {"field": "shipping_refund_amount"}
+        )
 
 
 def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
@@ -243,6 +340,12 @@ def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
         or df["operating_expenses"].isna().any()
     ):
         assumptions.append("other_operating_expenses_unprovided")
+    multi_line = df.groupby("order_id")["order_id"].transform("size").gt(1).any()
+    if multi_line and (
+        "shipping_cost_scope" not in provided_columns
+        or "ad_cost_scope" not in provided_columns
+    ):
+        assumptions.append("multi_line_cost_scope_defaulted")
     return assumptions
 
 
@@ -272,10 +375,18 @@ def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
             "Unprovided other operating expenses are excluded; they are not "
             "estimated."
         ),
+        "multi_line_cost_scope_defaulted": (
+            "Multi-line orders use default cost scopes (shipping_cost at order "
+            "level, ad_cost at line level) unless *_scope columns are provided."
+        ),
     }
-    return [
-        messages[code] for code in accounting_assumption_codes(df, policy)
-    ]
+    return [messages[code] for code in accounting_assumption_codes(df, policy)]
+
+
+def _col(rows, name):
+    if name in rows:
+        return pd.to_numeric(rows[name], errors="coerce").fillna(0.0)
+    return pd.Series(0.0, index=rows.index)
 
 
 def _effective_refunds(df, policy):
@@ -303,66 +414,77 @@ def _effective_refunds(df, policy):
                 f"Unsupported missing_return_refund policy: "
                 f"{policy.missing_return_refund}"
             )
-    refunds = refunds.fillna(0.0)
-    return refunds
+    return refunds.fillna(0.0)
 
 
 def _prepare_financial_rows(df, policy):
-    rows = validate_order_data(df)
+    rows = validate_order_data(df, policy)
     rows["_refunds"] = _effective_refunds(rows, policy)
-    rows["_weight"] = (
-        pd.to_numeric(rows.get("_scenario_weight", 1.0), errors="coerce")
-        if "_scenario_weight" in rows
-        else 1.0
-    )
-    if isinstance(rows["_weight"], pd.Series):
+    if "_scenario_weight" in rows:
+        weight = pd.to_numeric(rows["_scenario_weight"], errors="coerce")
         if (
-            rows["_weight"].isna().any()
-            or not np.isfinite(rows["_weight"].to_numpy(dtype=float)).all()
-            or rows["_weight"].lt(0).any()
+            weight.isna().any()
+            or not np.isfinite(weight.to_numpy(dtype=float)).all()
+            or weight.lt(0).any()
         ):
             raise FinanceValidationError("invalid_financial", {"field": "weight"})
+    else:
+        weight = pd.Series(1.0, index=rows.index)
+    rows["_weight"] = weight
     return rows
 
 
 def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
-    """Add financial line-item calculations without aggregating orders."""
+    """Add line-level financial calculations without aggregating orders.
+
+    Order-scope costs and refunds are not placed on lines; they are handled by
+    ``_order_fee_breakdown``. Raw input columns are never overwritten, so the
+    output can be validated and reused again without double counting.
+    """
     rows = _prepare_financial_rows(df, policy)
     completed = rows["status"].eq(COMPLETED_STATUS)
     returned = rows["status"].eq(RETURNED_STATUS)
+
+    def line(field):
+        return rows[f"{field}_scope"].eq("line")
+
     rows["gross_revenue"] = rows["gross_sales"]
     rows["refunded_revenue"] = rows["_refunds"]
     rows["net_revenue"] = (
         rows["gross_sales"] - rows["discount_amount"] - rows["_refunds"]
     )
-    rows["recoverable_cogs"] = rows["recoverable_cogs"].where(returned, 0.0)
-    rows["non_recoverable_cogs"] = (
-        rows["cogs_total"] - rows["recoverable_cogs"]
+    rows["recoverable_cogs_row"] = _col(rows, "recoverable_cogs").where(returned, 0.0)
+    rows["non_recoverable_cogs_row"] = (
+        rows["cogs_total"] - rows["recoverable_cogs_row"]
     ).where(returned, 0.0)
     rows["cogs_expense"] = rows["cogs_total"].where(
-        completed, rows["non_recoverable_cogs"]
+        completed, rows["non_recoverable_cogs_row"]
     )
-    rows["original_shipping_expenses"] = rows["shipping_cost"]
-    rows["advertising_expenses"] = rows["ad_cost"]
-    rows["return_shipping_expenses"] = rows.get(
-        "return_shipping_cost", pd.Series(0.0, index=rows.index)
-    ).where(returned, 0.0)
-    rows["return_related_expenses"] = rows.get(
-        "return_related_expenses", pd.Series(0.0, index=rows.index)
-    ).where(returned, 0.0)
-    rows["other_operating_expenses"] = rows.get(
-        "operating_expenses", pd.Series(0.0, index=rows.index)
+    rows["shipping_expense_row"] = _col(rows, "shipping_cost").where(
+        line("shipping_cost"), 0.0
+    )
+    rows["shipping_refund_row"] = _col(rows, "shipping_refund_amount").where(
+        line("shipping_cost") & returned, 0.0
+    )
+    rows["ad_expense_row"] = _col(rows, "ad_cost").where(line("ad_cost"), 0.0)
+    rows["return_shipping_row"] = _col(rows, "return_shipping_cost").where(
+        line("return_shipping_cost") & returned, 0.0
+    )
+    rows["return_related_row"] = _col(rows, "return_related_expenses").where(
+        line("return_related_expenses") & returned, 0.0
+    )
+    rows["other_operating_row"] = _col(rows, "operating_expenses").where(
+        line("operating_expenses"), 0.0
     )
     rows["total_operating_expenses"] = (
-        rows["original_shipping_expenses"]
-        + rows["advertising_expenses"]
-        + rows["return_shipping_expenses"]
-        + rows["return_related_expenses"]
-        + rows["other_operating_expenses"]
+        rows["shipping_expense_row"]
+        - rows["shipping_refund_row"]
+        + rows["ad_expense_row"]
+        + rows["return_shipping_row"]
+        + rows["return_related_row"]
+        + rows["other_operating_row"]
     )
-    rows["total_costs"] = (
-        rows["cogs_expense"] + rows["total_operating_expenses"]
-    )
+    rows["total_costs"] = rows["cogs_expense"] + rows["total_operating_expenses"]
     rows["net_profit"] = rows["net_revenue"] - rows["total_costs"]
     rows["profit_margin"] = np.where(
         rows["net_revenue"] > 0,
@@ -373,53 +495,89 @@ def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
     return rows
 
 
-def _financial_totals(df, policy=DEFAULT_ACCOUNTING_POLICY):
-    """Compute a single portfolio's unrounded accounting totals."""
-    rows = calculate_order_profitability(df, policy)
+def _order_fee_breakdown(rows):
+    """Order-level fees, each counted once per order and never allocated to products."""
+    order_ids = rows["order_id"]
+
+    def order_amount(field):
+        values = _col(rows, field).where(rows[f"{field}_scope"].eq("order"), 0.0)
+        return values.groupby(order_ids).max()
+
+    shipping = order_amount("shipping_cost")
+    ad = order_amount("ad_cost")
+    return_shipping = order_amount("return_shipping_cost")
+    return_related = order_amount("return_related_expenses")
+    operating = order_amount("operating_expenses")
+    refunds = (
+        _col(rows, "shipping_refund_amount")
+        .where(rows["shipping_cost_scope"].eq("order"), 0.0)
+        .groupby(order_ids)
+        .sum()
+        .reindex(shipping.index, fill_value=0.0)
+    )
+    net = shipping - refunds + ad + return_shipping + return_related + operating
+    return {
+        "order_shipping_expenses": float(shipping.sum()),
+        "order_shipping_refunds": float(refunds.sum()),
+        "order_advertising_expenses": float(ad.sum()),
+        "order_return_shipping_expenses": float(return_shipping.sum()),
+        "order_return_related_expenses": float(return_related.sum()),
+        "order_operating_expenses": float(operating.sum()),
+        "net": float(net.sum()),
+    }
+
+
+def _financial_totals(rows, order_fees=None, order_weight=0.0):
+    """Compute unrounded totals for a set of line rows.
+
+    ``order_fees`` (store level only) adds order-level fees scaled by
+    ``order_weight``. Product totals never include order-level fees.
+    """
     weight = rows["_weight"]
     completed = rows["status"].eq(COMPLETED_STATUS)
     returned = rows["status"].eq(RETURNED_STATUS)
 
-    def weighted_sum(column, mask=None):
-        amounts = (
-            rows[column]
-            if column in rows
-            else pd.Series(0.0, index=rows.index)
-        )
+    def weighted(column, mask=None):
+        amounts = _col(rows, column)
         if mask is not None:
             amounts = amounts.where(mask, 0.0)
         return float((amounts * weight).sum())
 
-    gross_revenue = weighted_sum("gross_revenue")
-    discounts = weighted_sum("discount_amount")
-    refunded_revenue = weighted_sum("refunded_revenue")
-    net_revenue = weighted_sum("net_revenue")
-    cogs_expense = weighted_sum("cogs_expense")
-    recoverable_cogs = weighted_sum("recoverable_cogs", returned)
-    non_recoverable_cogs = weighted_sum("non_recoverable_cogs", returned)
-    original_shipping = weighted_sum("original_shipping_expenses")
-    advertising = weighted_sum("advertising_expenses")
-    return_shipping = weighted_sum("return_shipping_expenses", returned)
-    return_related = weighted_sum("return_related_expenses", returned)
-    other_operating = weighted_sum("other_operating_expenses")
-    operating_expenses = weighted_sum("total_operating_expenses")
-    total_costs = weighted_sum("total_costs")
-    net_profit = weighted_sum("net_profit")
+    fees = order_fees or _ZERO_ORDER_FEES
+    ow = float(order_weight)
+    gross_revenue = weighted("gross_revenue")
+    discounts = weighted("discount_amount")
+    refunded_revenue = weighted("refunded_revenue")
+    net_revenue = weighted("net_revenue")
+    cogs_expense = weighted("cogs_expense")
+    recoverable_cogs = weighted("recoverable_cogs_row")
+    non_recoverable_cogs = weighted("non_recoverable_cogs_row")
+    shipping_gross = weighted("shipping_expense_row") + fees["order_shipping_expenses"] * ow
+    shipping_refunds = weighted("shipping_refund_row") + fees["order_shipping_refunds"] * ow
+    advertising = weighted("ad_expense_row") + fees["order_advertising_expenses"] * ow
+    return_shipping = weighted("return_shipping_row") + fees["order_return_shipping_expenses"] * ow
+    return_related = weighted("return_related_row") + fees["order_return_related_expenses"] * ow
+    other_operating = weighted("other_operating_row") + fees["order_operating_expenses"] * ow
+    operating = (
+        shipping_gross - shipping_refunds + advertising + return_shipping
+        + return_related + other_operating
+    )
+    total_costs = cogs_expense + operating
+    net_profit = net_revenue - total_costs
     total_orders = float(weight.sum())
     return_rate = (
-        float((weight.where(returned, 0).sum() / total_orders * 100))
+        float(weight.where(returned, 0).sum() / total_orders * 100)
         if total_orders
         else 0.0
     )
-    completed_quantity = float(
-        (rows["quantity"].where(completed, 0) * weight).sum()
-    )
+    completed_quantity = float((rows["quantity"].where(completed, 0) * weight).sum())
     margin = net_profit / net_revenue * 100 if net_revenue > 0 else 0.0
     avg_effective_price = (
         net_revenue / completed_quantity if completed_quantity > 0 else 0.0
     )
     return {
         "total_orders": total_orders,
+        "order_count": int(rows["order_id"].nunique()),
         "gross_revenue": gross_revenue,
         "gross_sales": gross_revenue,
         "discount_amount": discounts,
@@ -428,37 +586,40 @@ def _financial_totals(df, policy=DEFAULT_ACCOUNTING_POLICY):
         "cogs_expense": cogs_expense,
         "recoverable_cogs": recoverable_cogs,
         "non_recoverable_cogs": non_recoverable_cogs,
-        "original_shipping_expenses": original_shipping,
-        "shipping_cost": original_shipping,
+        "original_shipping_expenses": shipping_gross,
+        "shipping_cost": shipping_gross,
+        "shipping_refunds": shipping_refunds,
         "advertising_expenses": advertising,
         "ad_cost": advertising,
         "return_shipping_expenses": return_shipping,
         "return_related_expenses": return_related,
         "other_operating_expenses": other_operating,
-        "operating_expenses": operating_expenses,
+        "operating_expenses": operating,
         "total_costs": total_costs,
         "net_profit": net_profit,
         "profit_margin": margin,
         "net_margin": margin,
         "return_rate": return_rate,
         "avg_effective_price": avg_effective_price,
+        "unallocated_order_fees": fees["net"] * ow,
     }
 
 
-def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
-    """Return store totals; store margin is total profit divided by revenue."""
-    return _financial_totals(df, policy)
+def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, order_weight=1.0):
+    """Store totals: product profits minus net unallocated order fees."""
+    rows = calculate_order_profitability(df, policy)
+    return _financial_totals(rows, _order_fee_breakdown(rows), order_weight)
 
 
 def calculate_product_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
-    """Return unrounded financial totals grouped by product."""
-    rows = _prepare_financial_rows(df, policy)
+    """Unrounded totals grouped by product; each product carries only its own lines."""
+    rows = calculate_order_profitability(df, policy)
     products = []
     for product_name, product_rows in rows.groupby("product_name", sort=False):
         products.append(
             {
                 "product_name": product_name,
-                **_financial_totals(product_rows, policy),
+                **_financial_totals(product_rows),
             }
         )
     result = pd.DataFrame(products)
@@ -477,6 +638,12 @@ def analyze_product_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
     return result
 
 
+def _scope_totals(df, policy, include_order_fees, order_weight=1.0):
+    if include_order_fees:
+        return calculate_store_profitability(df, policy, order_weight=order_weight)
+    return _financial_totals(calculate_order_profitability(df, policy))
+
+
 def simulate_pricing_impact(
     df,
     product_name,
@@ -490,20 +657,19 @@ def simulate_pricing_impact(
 ):
     """Project a pricing scenario through the same accounting engine as actuals.
 
-    The simulator reweights observed completed and returned rows to represent
-    expected demand and return rates. A lower return rate cannot be projected
-    when the input has no completed examples from which to estimate costs.
+    Line rows are reweighted to represent expected demand and return rates.
+    Order-level fees are not reweighted by return rate; for the all-products
+    view they scale with the demand multiplier (an explicit assumption).
     """
-    rows = validate_order_data(df)
+    rows = validate_order_data(df, policy)
+    include_order_fees = product_name in ALL_PRODUCTS_LABELS + (all_products_label,)
     selected = (
         rows.copy()
-        if product_name in {"الكل", all_products_label, "All"}
+        if include_order_fees
         else rows.loc[rows["product_name"].eq(product_name)].copy()
     )
     if selected.empty:
-        raise FinanceValidationError(
-            "missing_product", {"product": product_name}
-        )
+        raise FinanceValidationError("missing_product", {"product": product_name})
     if not np.isfinite(price_change_pct) or price_change_pct <= -100:
         raise FinanceValidationError("invalid_financial", {"field": "price_change_pct"})
     if new_max_discount_pct is not None and (
@@ -520,27 +686,23 @@ def simulate_pricing_impact(
     ):
         raise FinanceValidationError("invalid_financial", {"field": "scenario"})
 
-    actual = calculate_store_profitability(selected, policy)
+    actual = _scope_totals(selected, policy, include_order_fees, 1.0)
     completed = selected["status"].eq(COMPLETED_STATUS)
     returned = selected["status"].eq(RETURNED_STATUS)
     return_rate = float(returned.mean()) if len(selected) else 0.0
-    projected_return_rate = max(
-        0.0, return_rate - return_reduction_pct / 100
-    )
+    projected_return_rate = max(0.0, return_rate - return_reduction_pct / 100)
     price_factor = 1 + price_change_pct / 100
-    demand_multiplier = max(
-        0.1, 1 + price_elasticity * price_change_pct / 100
-    )
+    demand_multiplier = max(0.1, 1 + price_elasticity * price_change_pct / 100)
     projected = selected.copy()
 
     original_net_sales = selected["gross_sales"] - selected["discount_amount"]
     if "refund_amount" in selected:
         original_refunds = _effective_refunds(selected, policy)
-        refund_rate = original_refunds.div(original_net_sales.where(original_net_sales.ne(0))).fillna(0)
+        refund_rate = original_refunds.div(
+            original_net_sales.where(original_net_sales.ne(0))
+        ).fillna(0)
     else:
-        refund_rate = pd.Series(
-            np.where(returned, 1.0, 0.0), index=selected.index
-        )
+        refund_rate = pd.Series(np.where(returned, 1.0, 0.0), index=selected.index)
 
     projected["gross_sales"] = selected["gross_sales"] * price_factor
     original_discount_rate = selected["discount_amount"].div(
@@ -550,41 +712,31 @@ def simulate_pricing_impact(
         original_discount_rate = original_discount_rate.clip(
             upper=new_max_discount_pct / 100
         )
-    projected["discount_amount"] = (
-        projected["gross_sales"] * original_discount_rate
-    )
-    projected_net_sales = (
-        projected["gross_sales"] - projected["discount_amount"]
-    )
+    projected["discount_amount"] = projected["gross_sales"] * original_discount_rate
+    projected_net_sales = projected["gross_sales"] - projected["discount_amount"]
     projected["refund_amount"] = projected_net_sales * refund_rate
 
-    original_return_rate = return_rate
-    if original_return_rate == 1 and projected_return_rate < 1:
-        raise FinanceValidationError(
-            "simulator_missing_completed_examples"
-        )
-    if original_return_rate > 0:
-        returned_weight = projected_return_rate / original_return_rate
-    else:
-        returned_weight = 0.0
-    if original_return_rate < 1:
-        completed_weight = (
-            (1 - projected_return_rate) / (1 - original_return_rate)
-        )
-    else:
-        completed_weight = 0.0
+    if return_rate == 1 and projected_return_rate < 1:
+        raise FinanceValidationError("simulator_missing_completed_examples")
+    returned_weight = projected_return_rate / return_rate if return_rate > 0 else 0.0
+    completed_weight = (
+        (1 - projected_return_rate) / (1 - return_rate) if return_rate < 1 else 0.0
+    )
     projected["_scenario_weight"] = np.where(
         returned,
         returned_weight * demand_multiplier,
         completed_weight * demand_multiplier,
     )
-    projected_totals = calculate_store_profitability(projected, policy)
+    projected_totals = _scope_totals(
+        projected, policy, include_order_fees, demand_multiplier
+    )
     actual_result = {
         "revenue": actual["net_revenue"],
         "profit": actual["net_profit"],
         "margin": actual["profit_margin"],
         "return_rate": actual["return_rate"],
         "total_costs": actual["total_costs"],
+        "unallocated_order_fees": actual["unallocated_order_fees"],
     }
     projected_result = {
         "revenue": projected_totals["net_revenue"],
@@ -592,6 +744,7 @@ def simulate_pricing_impact(
         "margin": projected_totals["profit_margin"],
         "return_rate": projected_totals["return_rate"],
         "total_costs": projected_totals["total_costs"],
+        "unallocated_order_fees": projected_totals["unallocated_order_fees"],
     }
     return {
         "product_name": product_name,
