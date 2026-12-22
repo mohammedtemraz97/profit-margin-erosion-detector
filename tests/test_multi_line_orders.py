@@ -506,3 +506,60 @@ def test_sample_dataset_order_and_line_counts():
     assert store["total_line_items"] == 800
     assert store["return_rate"] == pytest.approx(143 / 800 * 100)
     assert store["order_return_rate"] == pytest.approx(143 / 800 * 100)
+
+
+def _refund_scenario(with_refund_column):
+    rows = [
+        line("R1", "Widget", status="Completed", gross=100, cogs=40),
+        line("R2", "Gadget", status="Returned", gross=100, cogs=30),
+    ]
+    if with_refund_column:
+        rows[1]["refund_amount"] = None  # blank cell on the returned line
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize(
+    "policy_name, with_refund_column, expected_revenue, expected_profit",
+    [
+        ("zero", False, 200, 130),
+        ("zero", True, 200, 130),
+        ("full_net_sales", False, 100, 30),
+        ("full_net_sales", True, 100, 30),
+    ],
+)
+def test_neutral_simulation_matches_actual_under_each_refund_policy(
+    policy_name, with_refund_column, expected_revenue, expected_profit
+):
+    data = _refund_scenario(with_refund_column)
+    policy = AccountingPolicy(missing_return_refund=policy_name)
+
+    actual = calculate_store_profitability(data, policy=policy)
+    simulation = simulate_pricing_impact(data, "الكل", policy=policy)
+
+    assert actual["net_profit"] == pytest.approx(expected_profit)
+    assert actual["net_revenue"] == pytest.approx(expected_revenue)
+    assert simulation["actual"]["profit"] == pytest.approx(expected_profit)
+    assert simulation["projected"]["profit"] == pytest.approx(actual["net_profit"])
+    assert simulation["projected"]["revenue"] == pytest.approx(actual["net_revenue"])
+
+
+@pytest.mark.parametrize("with_refund_column", [False, True])
+def test_error_policy_rejects_missing_refund_in_actual_and_simulation(with_refund_column):
+    data = _refund_scenario(with_refund_column)
+    policy = AccountingPolicy(missing_return_refund="error")
+
+    with pytest.raises(FinanceValidationError) as actual_error:
+        calculate_store_profitability(data, policy=policy)
+    assert actual_error.value.code == "missing_refund_amount"
+
+    with pytest.raises(FinanceValidationError) as simulation_error:
+        simulate_pricing_impact(data, "الكل", policy=policy)
+    assert simulation_error.value.code == "missing_refund_amount"
+
+
+def test_default_policy_still_assumes_full_net_sales_refund_in_simulation():
+    data = _refund_scenario(with_refund_column=False)
+    simulation = simulate_pricing_impact(data, "الكل")
+
+    assert simulation["actual"]["profit"] == pytest.approx(30)
+    assert simulation["projected"]["profit"] == pytest.approx(30)
