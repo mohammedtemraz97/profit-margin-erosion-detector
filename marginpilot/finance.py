@@ -730,13 +730,11 @@ def simulate_pricing_impact(
     projected = selected.copy()
 
     original_net_sales = selected["gross_sales"] - selected["discount_amount"]
-    if "refund_amount" in selected:
-        original_refunds = _effective_refunds(selected, policy)
-        refund_rate = original_refunds.div(
-            original_net_sales.where(original_net_sales.ne(0))
-        ).fillna(0)
-    else:
-        refund_rate = pd.Series(np.where(returned, 1.0, 0.0), index=selected.index)
+    # Same refund rules as the actual baseline, for every missing_return_refund policy.
+    original_refunds = _effective_refunds(selected, policy)
+    refund_rate = original_refunds.div(
+        original_net_sales.where(original_net_sales.ne(0))
+    ).fillna(0)
 
     projected["gross_sales"] = selected["gross_sales"] * price_factor
     original_discount_rate = selected["discount_amount"].div(
