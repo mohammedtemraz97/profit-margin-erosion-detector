@@ -680,7 +680,6 @@ with st.sidebar:
     gemini_api_key = st.text_input(
         translations["api_key"],
         type="password",
-        value=os.environ.get("GEMINI_API_KEY", ""),
     )
 
 st.title(translations["title"])
