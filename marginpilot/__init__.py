@@ -1,0 +1,1 @@
+"""Shared MarginPilot financial logic."""

@@ -11,6 +11,81 @@ It summarizes product performance and lets users explore how pricing, discounts,
 >
 > **ملاحظة حول البيانات:** يحتوي `store_orders.csv` على بيانات اصطناعية ولّدها كود في `margin_detector.ipynb`، ولا تمثل نشاط متجر حقيقي. يمكن تطبيق منهجية التحليل على بيانات طلبات حقيقية تتضمن الأعمدة المطلوبة، بعد التحقق من تعريفات الأعمال والتكاليف وطريقة معالجة المرتجعات.
 
+## Financial model / النموذج المالي
+
+All calculations are performed in the currency represented by the input file. The current dashboard labels values as SAR; mixed-currency files are not supported.
+
+The shared calculation engine in `marginpilot/finance.py` uses these formulas:
+
+- **Gross revenue** = sum of `gross_sales`.
+- **Net revenue** = gross revenue − discounts − refunded revenue.
+- **COGS expense** = completed-order COGS + returned-order COGS − recoverable returned inventory.
+- **Operating expenses** = original shipping + advertising + return shipping + other return-related expenses + optional other operating expenses.
+- **Product net profit** = the product's net revenue − its COGS expense − its line-level operating expenses. Order-level fees are never allocated to products.
+- **Store net profit** = sum of product net profits − net unallocated order fees. Equivalently, store net profit = net revenue − COGS expense − all operating expenses (line-level and order-level).
+- **Profit margin** = total net profit ÷ total net revenue × 100. Store margin is calculated from store totals, not from the unweighted average of product margins; it is shown as 0 when net revenue is zero.
+
+### Counts and return rates / الأعداد ونسب المرتجعات
+
+- **Total orders** = number of unique `order_id` values. **Total line items** = number of input rows (items). A legacy file with one row per order has equal values.
+- **Fully returned orders** = orders whose lines are all returned. **Partially returned orders** = orders with some, but not all, lines returned. Each returned line keeps its own refund, COGS and shipping-refund treatment; no refund or shipping refund is assumed automatically on a partial return.
+- **Order return rate** = fully returned orders ÷ total orders × 100. **Line return rate** (`return_rate`, kept for compatibility) = returned line items ÷ total line items × 100.
+- `order_id` is optional for legacy files. If it is absent, each row is treated as its own order and the dashboard discloses this assumption.
+
+الأعداد ونسب المرتجعات: إجمالي الطلبات = عدد `order_id` الفريدة، وإجمالي البنود = عدد الصفوف. الطلب المرتجع كلياً هو الذي تُرجع جميع بنوده، والمرتجع جزئياً هو الذي تُرجع بعض بنوده فقط، ولكل بند معالجته المستقلة للاسترداد وCOGS وشحن المرتجع دون افتراض استرداد تلقائي للشحن. نسبة مرتجعات الطلبات تختلف عن نسبة مرتجعات البنود (`return_rate`). إذا غاب `order_id` في الملفات القديمة، يُعامل كل صف كطلب مستقل ويُعرض ذلك كافتراض.
+
+### Returns policy / سياسة المرتجعات
+
+The default policy treats returns as expenses while keeping refunds and inventory recovery separate:
+
+- For a returned row without `refund_amount`, the engine assumes a full merchandise refund equal to `gross_sales - discount_amount`. An explicit `refund_amount` overrides this assumption and reduces revenue only; it is never added again as an expense.
+- For a returned row without `recoverable_cogs`, recoverable COGS defaults to zero. Therefore `non_recoverable_cogs = cogs_total - recoverable_cogs` is expensed once. `recoverable_cogs` must be between zero and `cogs_total` and is valid only on returned rows.
+- Original `shipping_cost` and `ad_cost` remain expenses, including on returned rows. Optional `return_shipping_cost` and `return_related_expenses` are separate return costs; they must not include COGS or refunds.
+- Optional `operating_expenses` adds other operating costs. Missing optional cost columns are excluded, not estimated, and the dashboard flags that assumption.
+
+The existing CSV/Excel columns remain valid. These columns are optional: `refund_amount`, `recoverable_cogs`, `return_shipping_cost`, `return_related_expenses`, and `operating_expenses`. `AccountingPolicy` supports explicit missing-refund behavior (`full_net_sales`, `zero`, or `error`); the default is `full_net_sales`. Accounting conventions vary by store, so verify assumptions and populate optional values before relying on results.
+
+### Multi-line orders / الطلبات متعددة البنود
+
+An `order_id` may repeat when an order has several lines. Each line is an independent row with its own status (`Completed` or `Returned`), so an order can contain both completed and returned lines.
+
+Each scoped cost field (`shipping_cost`, `ad_cost`, `return_shipping_cost`, `return_related_expenses`, `operating_expenses`) has its own optional scope column, `<field>_scope`, with the values `line` or `order`:
+
+- **`line`**: the cost belongs to that line and is charged to its product.
+- **`order`**: the cost is charged once per order and is not allocated to products. All lines of the same order must carry the same value for that field.
+
+For orders with more than one line, the defaults are `shipping_cost` = `order` and `ad_cost` = `line`. Other fields default to `line`. Blank scope cells use the default, and an explicit scope takes priority over it. Single-line orders default to `line` for every field, so existing single-line data is unchanged. `AccountingPolicy.multi_line_cost_scopes` changes these defaults for a store. All lines of one order must share the same scope for each field.
+
+Shipping refunds are explicit and never assumed. The optional `shipping_refund_amount` column records a refund from the shipping carrier on returned lines. It reduces shipping expense (not revenue), follows the scope of `shipping_cost`, and cannot exceed the original shipping cost (per line, or per order when order-scoped). Refunding shipping fees to customers is outside the current model.
+
+The store's order-level fees are counted once per order and are shown separately as unallocated order fees. The dashboard displays them under the store KPIs.
+
+الطلبات متعددة البنود: يمكن أن يتكرر `order_id` عند احتواء الطلب على عدة بنود. كل بند صف مستقل بحالته (`مكتمل` أو `مرتجع`)، فقد يحتوي الطلب على بنود مكتملة وأخرى مرتجعة.
+
+لكل حقل تكلفة قابل للتحديد عمود نطاق اختياري `<field>_scope` بالقيمتين `line` أو `order`: `line` تكلفة تخص البند وتُحمَّل على منتجه، و`order` تكلفة تُحسب مرة واحدة للطلب ولا تُوزع على المنتجات، ويجب أن تحمل جميع بنود الطلب القيمة نفسها لهذا الحقل.
+
+للطلبات متعددة البنود الافتراضي هو `shipping_cost` = `order` و`ad_cost` = `line`، وبقية الحقول `line`. الخانات الفارغة تستخدم الافتراضي، والنطاق الصريح له الأولوية. الطلبات أحادية البند تستخدم `line` لكل الحقول فتبقى البيانات القديمة كما هي. يمكن تغيير هذه الافتراضات لكل متجر عبر `AccountingPolicy.multi_line_cost_scopes`. ويجب أن يتطابق نطاق الحقل الواحد لجميع بنود الطلب.
+
+استرداد رسوم الشحن صريح ولا يُفترض تلقائياً. العمود الاختياري `shipping_refund_amount` يسجل استرداداً من شركة الشحن على البنود المرتجعة، ويُخفض مصروف الشحن (لا الإيراد)، ويتبع نطاق `shipping_cost`، ولا يتجاوز قيمة الشحن الأصلي (لكل بند، أو لكل طلب عند كون الشحن على مستوى الطلب). استرداد رسوم الشحن للعميل خارج النموذج الحالي.
+
+تُحسب رسوم الطلب غير الموزعة مرة واحدة لكل طلب، وتظهر منفصلة ضمن مؤشرات المتجر في لوحة المعلومات.
+
+
+The pricing simulator reports actual and projected results separately and calculates both through the same engine. A no-change scenario with no discount-cap change reproduces the actual baseline. Projections reweight the observed completed and returned rows using a simple constant price-elasticity assumption (default `-1.2`); they are scenarios, not forecasts. A reduction in returns cannot be estimated if the selected data contains no completed orders.
+
+النموذج المالي في `marginpilot/finance.py` يحسب القيم بعملة ملف الإدخال؛ وتعرض الواجهة حالياً تسمية الريال، ولا تدعم الملفات متعددة العملات.
+
+- **الإيراد الإجمالي** = مجموع `gross_sales`.
+- **صافي الإيراد** = الإيراد الإجمالي − الخصومات − الإيراد المسترد.
+- **مصروف COGS** = تكلفة الطلبات المكتملة + تكلفة المرتجعات − تكلفة المخزون المسترد.
+- **المصروفات التشغيلية** = الشحن الأصلي + الإعلان + شحن المرتجعات + المصروفات الأخرى للمرتجعات + المصروفات التشغيلية الأخرى الاختيارية.
+- **صافي الربح** = صافي الإيراد − مصروف COGS − المصروفات التشغيلية.
+- **هامش الربح** = إجمالي صافي الربح ÷ إجمالي صافي الإيراد × 100. يُحسب هامش المتجر من الإجماليات لا من متوسط هوامش المنتجات، ويُعرض صفراً عند انعدام صافي الإيراد.
+
+افتراض سياسة المرتجعات الافتراضية: المرتجع بلا `refund_amount` يُعامل كاسترداد كامل لصافي قيمة البضاعة (`gross_sales - discount_amount`). مبلغ الاسترداد يخفض الإيراد ولا يُسجل مصروفاً مرة أخرى. كما أن `recoverable_cogs` المفقود يساوي صفراً؛ لذا يُسجل `cogs_total - recoverable_cogs` للمرتجع كمصروف مرة واحدة. تكاليف الشحن الأصلي والإعلان تبقى مصروفاً، أما تكاليف شحن المرتجع والمصروفات الأخرى فتُدخل منفصلة ولا ينبغي أن تتضمن الاسترداد أو COGS. الأعمدة الاختيارية غير المتوفرة لا تُقدّر، وتُظهر الواجهة تنبيهاً بذلك.
+
+الملفات القديمة تبقى صالحة؛ ويمكن إضافة الأعمدة الاختيارية المذكورة أعلاه. تتيح `AccountingPolicy` تغيير سلوك الاسترداد المفقود برمجياً؛ وتظل مراجعة الافتراضات وإدخال القيم الفعلية ضروريين قبل اعتماد النتائج.
+
 ## Key Findings / أبرز النتائج
 
 - 221 of 657 completed orders (33.6%) are loss-making after all costs.
@@ -28,20 +103,20 @@ The figures below are outputs from `margin_detector.ipynb`. Monetary values are 
 الأرقام التالية من مخرجات `margin_detector.ipynb`. القيم المالية معروضة بعملة الدفتر (الريال)، ونتائج المحاكاة سيناريوهات وليست نتائج مضمونة.
 
 - The sample contains 800 orders: 657 completed and 143 returned.
-- In the notebook profitability summary, **ساعة ذكية رياضية** has 210 orders, a 33.33% return rate, net profit of **-7,889.78**, and net margin of **-16.05%**.
-- In the same summary, **شاحن متنقل** has 169 orders, a 28.99% return rate, net profit of **-6,235.84**, and net margin of **-30.54%**.
+- In the shared-engine profitability summary, **ساعة ذكية رياضية** has 210 orders, a 33.33% return rate, net profit of **-28,914.78**, and net margin of **-58.81%**.
+- In the same summary, **شاحن متنقل** has 169 orders, a 28.99% return rate, net profit of **-13,939.84**, and net margin of **-68.27%**.
 - The completed-orders analysis reports an average discount of 28.14%, average order profit of -13.83, and 99 loss-making orders for **ساعة ذكية رياضية**. For **شاحن متنقل**, it reports 27.69%, -27.64, and 120 loss-making orders, respectively.
-- The notebook's pricing scenario for **ساعة ذكية رياضية** tests an 8% price increase, a 10% maximum discount, and a 10-percentage-point reduction in returns. It estimates profit changing from -7,889.78 to 12,514.42 (a +20,404.20 change) and the return rate changing from 33.33% to 23.33%.
+- The notebook's pricing scenario for **ساعة ذكية رياضية** tests an 8% price increase, a 10% maximum discount, and a 10-percentage-point reduction in returns. Under the default non-recoverable-return-COGS assumption, it estimates profit changing from -28,914.78 to -1,255.49 (a +27,659.29 change) and the return rate changing from 33.33% to 23.33%.
 
 - تتضمن العينة 800 طلب: 657 مكتملاً و143 مرتجعاً.
-- في ملخص الربحية بالدفتر، لدى **ساعة ذكية رياضية** 210 طلبات، ونسبة مرتجعات 33.33%، وصافي ربح **-7,889.78**، وهامش ربح صافٍ **-16.05%**.
-- في الملخص نفسه، لدى **شاحن متنقل** 169 طلباً، ونسبة مرتجعات 28.99%، وصافي ربح **-6,235.84**، وهامش ربح صافٍ **-30.54%**.
+- في ملخص الربحية بالمحرك الموحد، لدى **ساعة ذكية رياضية** 210 طلبات، ونسبة مرتجعات 33.33%، وصافي ربح **-28,914.78**، وهامش ربح صافٍ **-58.81%**.
+- في الملخص نفسه، لدى **شاحن متنقل** 169 طلباً، ونسبة مرتجعات 28.99%، وصافي ربح **-13,939.84**، وهامش ربح صافٍ **-68.27%**.
 - يعرض تحليل الطلبات المكتملة متوسط خصم 28.14%، ومتوسط ربح للطلب -13.83، و99 طلباً خاسراً لـ **ساعة ذكية رياضية**. أما **شاحن متنقل** فيعرض 27.69%، و-27.64، و120 طلباً خاسراً، على الترتيب.
-- يختبر سيناريو التسعير في الدفتر زيادة سعر **ساعة ذكية رياضية** بنسبة 8%، وحداً أقصى للخصم قدره 10%، وخفضاً للمرتجعات بمقدار 10 نقاط مئوية. ويقدّر تغير الربح من -7,889.78 إلى 12,514.42 (زيادة قدرها +20,404.20)، وتغير نسبة المرتجعات من 33.33% إلى 23.33%.
+- يختبر سيناريو التسعير في الدفتر زيادة سعر **ساعة ذكية رياضية** بنسبة 8%، وحداً أقصى للخصم قدره 10%، وخفضاً للمرتجعات بمقدار 10 نقاط مئوية. وبافتراض أن COGS للمرتجع غير قابل للاسترداد ما لم يُذكر خلاف ذلك، يقدّر تغير الربح من -28,914.78 إلى -1,255.49 (زيادة قدرها +27,659.29)، وتغير نسبة المرتجعات من 33.33% إلى 23.33%.
 
-**Important:** The profitability-summary figures (such as 210 orders and -7,889.78 for **ساعة ذكية رياضية**) include returned orders, while the "completed orders" figures exclude them; therefore, the figures differ.
+**Important:** The profitability-summary figures (such as 210 orders and -28,914.78 for **ساعة ذكية رياضية**) include returned orders, while the "completed orders" figures exclude them; therefore, the figures differ.
 
-**مهم:** تشمل أرقام ملخص الربحية (مثل 210 طلبات و-7,889.78 لـ **ساعة ذكية رياضية**) الطلبات المرتجعة، بينما تستثنيها أرقام "الطلبات المكتملة"؛ لذلك تختلف الأرقام.
+**مهم:** تشمل أرقام ملخص الربحية (مثل 210 طلبات و-28,914.78 لـ **ساعة ذكية رياضية**) الطلبات المرتجعة، بينما تستثنيها أرقام "الطلبات المكتملة"؛ لذلك تختلف الأرقام.
 
 ## Main recommendation / التوصية الرئيسية
 
@@ -53,21 +128,32 @@ Reduce or stop discounts on these two products and review advertising for the po
 
 ```text
 .
+├── .github/workflows/tests.yml
 ├── app.py
+├── marginpilot/
+│   └── finance.py
 ├── margin_detector.ipynb
 ├── requirements.txt
-└── store_orders.csv
+├── requirements-dev.txt
+├── store_orders.csv
+└── tests/
+    ├── test_data_validation.py
+    └── test_finance.py
 ```
 
 - `app.py` — bilingual Streamlit dashboard for profitability analysis, product classification, pricing simulation, and optional AI advice.
+- `marginpilot/finance.py` — shared, validated financial calculations, accounting assumptions, and pricing scenarios.
 - `margin_detector.ipynb` — notebook for data generation and analysis, including profitability summaries, pricing scenarios, and charts.
 - `store_orders.csv` — sample order data used by the dashboard and notebook.
 - `requirements.txt` — Python package dependencies.
+- `tests/` — automated financial calculation and input validation tests.
 
 - `app.py` — لوحة معلومات Streamlit ثنائية اللغة لتحليل الربحية وتصنيف المنتجات ومحاكاة التسعير وتقديم توصيات اختيارية بالذكاء الاصطناعي.
+- `marginpilot/finance.py` — محرك موحد للتحقق من المدخلات والحسابات المالية وافتراضات المرتجعات والمحاكاة.
 - `margin_detector.ipynb` — دفتر لتوليد البيانات وتحليلها، ويشمل ملخصات الربحية وسيناريوهات التسعير والمخططات.
 - `store_orders.csv` — بيانات الطلبات النموذجية التي تستخدمها لوحة المعلومات والدفتر.
 - `requirements.txt` — اعتمادات حزم Python.
+- `tests/` — اختبارات آلية للحسابات المالية والتحقق من المدخلات.
 
 ## Run the dashboard / تشغيل لوحة المعلومات
 
@@ -102,6 +188,22 @@ Install the dependencies and start the app:
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
+```
+
+## Run tests / تشغيل الاختبارات
+
+Install development dependencies and run the automated tests:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+ثبّت اعتمادات التطوير ثم شغّل الاختبارات:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
 ```
 
 ## Optional Gemini API key / مفتاح Gemini API الاختياري
