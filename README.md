@@ -25,6 +25,15 @@ The shared calculation engine in `marginpilot/finance.py` uses these formulas:
 - **Store net profit** = sum of product net profits − net unallocated order fees. Equivalently, store net profit = net revenue − COGS expense − all operating expenses (line-level and order-level).
 - **Profit margin** = total net profit ÷ total net revenue × 100. Store margin is calculated from store totals, not from the unweighted average of product margins; it is shown as 0 when net revenue is zero.
 
+### Counts and return rates / الأعداد ونسب المرتجعات
+
+- **Total orders** = number of unique `order_id` values. **Total line items** = number of input rows (items). A legacy file with one row per order has equal values.
+- **Fully returned orders** = orders whose lines are all returned. **Partially returned orders** = orders with some, but not all, lines returned. Each returned line keeps its own refund, COGS and shipping-refund treatment; no refund or shipping refund is assumed automatically on a partial return.
+- **Order return rate** = fully returned orders ÷ total orders × 100. **Line return rate** (`return_rate`, kept for compatibility) = returned line items ÷ total line items × 100.
+- `order_id` is optional for legacy files. If it is absent, each row is treated as its own order and the dashboard discloses this assumption.
+
+الأعداد ونسب المرتجعات: إجمالي الطلبات = عدد `order_id` الفريدة، وإجمالي البنود = عدد الصفوف. الطلب المرتجع كلياً هو الذي تُرجع جميع بنوده، والمرتجع جزئياً هو الذي تُرجع بعض بنوده فقط، ولكل بند معالجته المستقلة للاسترداد وCOGS وشحن المرتجع دون افتراض استرداد تلقائي للشحن. نسبة مرتجعات الطلبات تختلف عن نسبة مرتجعات البنود (`return_rate`). إذا غاب `order_id` في الملفات القديمة، يُعامل كل صف كطلب مستقل ويُعرض ذلك كافتراض.
+
 ### Returns policy / سياسة المرتجعات
 
 The default policy treats returns as expenses while keeping refunds and inventory recovery separate:

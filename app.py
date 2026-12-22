@@ -111,6 +111,9 @@ TRANSLATIONS = {
         },
         "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
         "accounting_assumption_messages": {
+        "order_id_generated": (
+            "لا يوجد عمود order_id؛ عُومل كل صف كطلب مستقل (بيانات قديمة أحادية البند)."
+        ),
         "multi_line_cost_scope_defaulted": (
             "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
         ),
@@ -140,6 +143,7 @@ TRANSLATIONS = {
         ),
         "actual_values": "النتائج الفعلية",
         "projected_values": "النتائج المتوقعة",
+        "order_summary": "الطلبات: {orders:,} · البنود: {lines:,.0f} · مرتجعات الطلبات (كاملة): {order_rate:.2f}% · مرتجعات البنود: {line_rate:.2f}%",
         "unallocated_fees_note": "رسوم الطلبات غير الموزعة: {value:,.2f} {currency}. تُحسب ضمن ربح المتجر ولا تظهر في أرباح المنتجات.",
         "sim_product": "المنتج المراد محاكاته",
         "slider_price": "نسبة تغيير السعر",
@@ -266,6 +270,9 @@ TRANSLATIONS = {
             "Accounting assumptions applied to this data:"
         ),
         "accounting_assumption_messages": {
+        "order_id_generated": (
+            "order_id is absent; each row is treated as its own order (legacy single-line data)."
+        ),
         "multi_line_cost_scope_defaulted": (
             "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
         ),
@@ -299,6 +306,7 @@ TRANSLATIONS = {
         ),
         "actual_values": "Actual results",
         "projected_values": "Projected results",
+        "order_summary": "Orders: {orders:,} · Line items: {lines:,.0f} · Fully returned orders: {order_rate:.2f}% · Line return rate: {line_rate:.2f}%",
         "unallocated_fees_note": "Unallocated order fees: {value:,.2f} {currency}. Included in store profit, not in product profit.",
         "sim_product": "Product to simulate",
         "slider_price": "Price change",
@@ -498,13 +506,22 @@ def get_ai_pricing_advice(
 
     driver_json = translations["not_available"]
     if orders_df is not None:
+        driver_source = orders_df.copy()
+        for field in ("shipping_cost", "ad_cost"):
+            scope_column = f"{field}_scope"
+            if scope_column in driver_source:
+                # Order-level fees are not allocated to products.
+                driver_source[field] = driver_source[field].where(
+                    driver_source[scope_column].eq("line"), 0.0
+                )
         cost_drivers = (
-            orders_df.loc[
-                orders_df["product_name"].isin(worst_products["product_name"])
+            driver_source.loc[
+                driver_source["product_name"].isin(worst_products["product_name"])
             ]
             .groupby("product_name", as_index=False)
             .agg(
-                total_orders=("order_id", "count"),
+                total_orders=("order_id", "nunique"),
+                total_line_items=("order_id", "count"),
                 gross_sales=("gross_sales", "sum"),
                 discount_amount=("discount_amount", "sum"),
                 shipping_cost=("shipping_cost", "sum"),
@@ -650,7 +667,7 @@ with st.sidebar:
         "operating_expenses_scope",
     )
     template = pd.DataFrame(
-        columns=(*REQUIRED_COLUMNS, *optional_columns)
+        columns=("order_id", *REQUIRED_COLUMNS, *optional_columns)
     ).to_csv(index=False).encode(
         "utf-8-sig"
     )
@@ -733,6 +750,14 @@ if store_summary["unallocated_order_fees"] != 0:
             currency=translations["currency"],
         )
     )
+st.caption(
+    translations["order_summary"].format(
+        orders=store_summary["total_orders"],
+        lines=store_summary["total_line_items"],
+        order_rate=store_summary["order_return_rate"],
+        line_rate=store_summary["line_return_rate"],
+    )
+)
 
 matrix_tab, simulator_tab, advisor_tab = st.tabs(translations["tabs"])
 
