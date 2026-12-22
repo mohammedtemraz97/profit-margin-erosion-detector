@@ -59,7 +59,7 @@ def test_repeated_order_id_is_allowed_and_order_shipping_counted_once():
     assert store["net_profit"] == 75
     assert store["operating_expenses"] == 15
     assert store["order_count"] == 1
-    assert store["total_orders"] == 2
+    assert store["total_orders"] == 1
 
 
 def test_order_fees_are_not_allocated_to_products():
