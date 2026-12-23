@@ -68,6 +68,8 @@ The store's order-level fees are counted once per order and are shown separately
 
 تُحسب رسوم الطلب غير الموزعة مرة واحدة لكل طلب، وتظهر منفصلة ضمن مؤشرات المتجر في لوحة المعلومات.
 
+### Pricing simulation / محاكاة التسعير
+
 The pricing simulator reports actual and projected results separately and calculates both through the same engine. A no-change scenario with no discount-cap change reproduces the actual baseline. Projections reweight the observed completed and returned rows using a simple constant price-elasticity assumption (default `-1.2`); they are scenarios, not forecasts. A reduction in returns cannot be estimated if the selected data contains no completed orders.
 
 النموذج المالي في `marginpilot/finance.py` يحسب القيم بعملة ملف الإدخال؛ وتعرض الواجهة حالياً تسمية الريال، ولا تدعم الملفات متعددة العملات.
@@ -91,7 +93,7 @@ The pricing simulator reports actual and projected results separately and calcul
 
 - 221 من أصل 657 طلباً مكتملاً (33.6%) خاسرة بعد احتساب جميع التكاليف.
 - يخسر الشاحن المتنقل (**شاحن متنقل**) والساعة الذكية الرياضية (**ساعة ذكية رياضية**) مع متوسط خصم يقارب 28%، مقارنةً بنطاق 2.6%–5.2% لبقية المنتجات.
-- ضمن الطلبات المكتملة، يخسر **شاحن متنقل** بمقدار -27.64 لكل طلب (جميع الطلبات البالغ عددها 120 خاسرة)؛ وتخسر **ساعة ذكية رياضية** بمقدار -13.83 لكل طلب (99 من أصل 140 طلباً خاسر).
+- ضمن الطلبات المكتملة، يخسر **شاحن متنقل** بمقدار -27.64 لكل طلب (جميع الطلبات البالغ عددها 120 خاسرة)؛ وتخسر **ساعة ذكية رياضية** بمقدار -13.83 لكل طلب (99 من أصل 140 طلباً خاسراً).
 
 ## Notebook highlights / أبرز نتائج الدفتر
 
@@ -139,7 +141,9 @@ Reduce or stop discounts on these two products and review advertising for the po
 └── tests/
     ├── test_data_validation.py
     ├── test_finance.py
-    └── test_gemini_security.py
+    ├── test_gemini_security.py
+    ├── test_multi_line_orders.py
+    └── test_assumptions_ui.py
 ```
 
 - `app.py` — bilingual Streamlit dashboard for profitability analysis, product classification, pricing simulation, and optional AI advice.
@@ -188,7 +192,7 @@ source .venv/bin/activate
 
 Install the dependencies and start the app:
 
-ثبّت الاعتمادات ثم شغّل التطبيق:
+ثبّت الاعتمادات وشغّل التطبيق:
 
 ```bash
 pip install -r requirements.txt
@@ -204,7 +208,7 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-ثبّت اعتمادات التطوير ثم شغّل الاختبارات:
+ثبّت اعتمادات التطوير ثم شغّل الاختبارات الآلية:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -288,3 +292,27 @@ The Gemini integration is isolated in `marginpilot/gemini.py`. Requests use the 
 - راجع موافقة مشاركة البيانات قبل استخدام مستشار Gemini.
 - استخدم بيانات مجهولة الهوية أو مجمعة عند إجراء التحليل بمساعدة الذكاء الاصطناعي.
 - يقدم مستشار الذكاء الاصطناعي اقتراحات تحليلية، وليست نتائج مضمونة أو استشارة محاسبية مهنية.
+
+## P2: Accounting assumptions / الافتراضات المحاسبية
+
+For multi-line orders, missing or blank cost scope values use the configured policy defaults. The dashboard warns when defaults are used. Review the affected cost fields before relying on results. Explicit scopes take precedence; all lines in an order must resolve to the same scope for each field.
+
+في الطلبات متعددة البنود، تستخدم نطاقات التكلفة المفقودة أو الخلايا الفارغة القيم الافتراضية في السياسة المحاسبية. تعرض الواجهة تنبيهاً عند استخدام هذه القيم. راجع الحقول المتأثرة قبل اعتماد النتائج. للنطاقات الصريحة الأولوية، ويجب أن تتطابق النطاقات المحسومة لجميع بنود الطلب الواحد لكل حقل.
+
+When `order_id` is absent, each row is treated as a separate order and the dashboard discloses this assumption. The notebook does not call Gemini directly; the optional advisor is available through the Streamlit app.
+
+عند غياب `order_id`، يُعامل كل صف كطلب مستقل وتوضح الواجهة هذا الافتراض. لا يستدعي الدفتر Gemini مباشرة؛ مستشار التسعير الاختياري متاح عبر تطبيق Streamlit.
+
+### Sample results / نتائج العينة
+
+The figures in the Key Findings and Notebook highlights sections are snapshots of the current synthetic dataset and default accounting policy, not fixed results. Recalculate after changing the dataset or policy.
+
+الأرقام في قسمَي أبرز النتائج وأبرز نتائج الدفتر هي لقطة من البيانات الاصطناعية الحالية والسياسة المحاسبية الافتراضية، وليست نتائج ثابتة. أعد الحساب عند تغيير البيانات أو السياسة.
+
+### Additional regression tests / اختبارات إضافية
+
+- `tests/test_multi_line_orders.py` — multi-line orders, cost scopes and financial reconciliation.
+- `tests/test_assumptions_ui.py` — default scope disclosures, blank scope cells, legacy order IDs and bilingual translation coverage.
+
+- اختبارات الطلبات متعددة البنود ونطاقات التكلفة ومصالحة الأرباح.
+- اختبارات تنبيهات الافتراضات والخلايا الفارغة ومعرفات الطلبات وتغطية الترجمة باللغتين.
