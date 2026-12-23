@@ -6,9 +6,12 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from google import genai
-from google.genai import types
-from google.genai.errors import APIError
+
+from marginpilot.gemini import (
+    GeminiServiceError,
+    get_ai_pricing_advice,
+    resolve_api_key,
+)
 
 from marginpilot.finance import (
     DEFAULT_ACCOUNTING_POLICY,
@@ -111,12 +114,12 @@ TRANSLATIONS = {
         },
         "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
         "accounting_assumption_messages": {
-        "order_id_generated": (
-            "لا يوجد عمود order_id؛ عُومل كل صف كطلب مستقل (بيانات قديمة أحادية البند)."
-        ),
-        "multi_line_cost_scope_defaulted": (
-            "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
-        ),
+            "order_id_generated": (
+                "لا يوجد عمود order_id؛ عُومل كل صف كطلب مستقل (بيانات قديمة أحادية البند)."
+            ),
+            "multi_line_cost_scope_defaulted": (
+                "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
+            ),
             "returned_refund_assumed_full_net_sales": (
                 "المرتجعات بلا مبلغ استرداد عوملت كاسترداد كامل لصافي قيمة البيع."
             ),
@@ -167,16 +170,28 @@ TRANSLATIONS = {
         ),
         "advisor_button": "تحليل أسوأ 5 منتجات واقتراح خطة إنقاذ وحزم بيع",
         "no_api_key": (
-            "أدخل مفتاح Gemini API في الشريط الجانبي أو اضبط "
-            "متغير البيئة GEMINI_API_KEY."
+            "لم يتم العثور على مفتاح Gemini API. أدخله في الشريط الجانبي "
+            "أو اضبط متغير البيئة GEMINI_API_KEY."
         ),
-        "no_api_key_result": (
-            "⚠️ لم يتم العثور على مفتاح Gemini API. "
-            "أدخله في الشريط الجانبي أو اضبط GEMINI_API_KEY."
-        ),
+        "no_api_key_result": "لم يتم العثور على مفتاح Gemini API.",
         "ai_spinner": "جارٍ تحليل المنتجات وإعداد التوصيات...",
-        "empty_ai_response": "لم يُرجع Gemini نصاً للتوصية.",
-        "ai_error": "تعذر الحصول على توصية من Gemini: {error}",
+        "privacy_notice": (
+            "تنبيه الخصوصية: ستُرسل بيانات المنتجات والمؤشرات المالية "
+            "المستخدمة في هذا التحليل إلى Google Gemini لإنشاء التوصيات. "
+            "لا تُدرج بيانات شخصية للعملاء إذا لم تكن ضرورية."
+        ),
+        "privacy_consent": (
+            "أوافق على إرسال بيانات المنتجات والمؤشرات المالية إلى Google Gemini."
+        ),
+        "privacy_required": "يجب الموافقة على إرسال البيانات قبل بدء التحليل.",
+        "ai_error_no_api_key": "مفتاح Gemini API غير متوفر.",
+        "ai_error_auth": "تعذر التحقق من المفتاح أو صلاحيات الوصول. تحقق من إعداداته.",
+        "ai_error_rate_limit": "تم تجاوز حد الطلبات المسموح به. حاول لاحقاً.",
+        "ai_error_connection": "تعذر الاتصال بخدمة Gemini. تحقق من اتصال الإنترنت.",
+        "ai_error_timeout": "استغرق طلب Gemini وقتاً أطول من المسموح. حاول مجدداً.",
+        "ai_error_service": "خدمة Gemini غير متاحة حالياً. حاول لاحقاً.",
+        "ai_error_empty_response": "لم تُرجع Gemini نصاً للتوصية.",
+        "ai_error_unexpected": "حدث خطأ غير متوقع أثناء إنشاء التوصيات.",
         "completed_status": "مكتمل",
         "returned_status": "مرتجع",
     },
@@ -270,12 +285,12 @@ TRANSLATIONS = {
             "Accounting assumptions applied to this data:"
         ),
         "accounting_assumption_messages": {
-        "order_id_generated": (
-            "order_id is absent; each row is treated as its own order (legacy single-line data)."
-        ),
-        "multi_line_cost_scope_defaulted": (
-            "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
-        ),
+            "order_id_generated": (
+                "order_id is absent; each row is treated as its own order (legacy single-line data)."
+            ),
+            "multi_line_cost_scope_defaulted": (
+                "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
+            ),
             "returned_refund_assumed_full_net_sales": (
                 "Returned rows without refund_amount are assumed fully "
                 "refunded at net sales."
@@ -329,18 +344,34 @@ TRANSLATIONS = {
             "suggests a recovery plan and bundles based on order data."
         ),
         "advisor_button": "Analyze the 5 least profitable products and suggest a recovery plan",
-        "no_api_key": "Enter a Gemini API key in the sidebar or set GEMINI_API_KEY.",
-        "no_api_key_result": (
-            "⚠️ Gemini API key not found. Enter it in the sidebar "
-            "or set GEMINI_API_KEY."
+        "no_api_key": (
+            "Gemini API key not found. Enter it in the sidebar "
+            "or set the GEMINI_API_KEY environment variable."
         ),
+        "no_api_key_result": "Gemini API key not found.",
         "ai_spinner": "Analyzing products and preparing recommendations...",
-        "empty_ai_response": "Gemini returned no recommendation text.",
-        "ai_error": "Could not get a recommendation from Gemini: {error}",
+        "privacy_notice": (
+            "Privacy notice: Product data and financial indicators used in "
+            "this analysis will be sent to Google Gemini to generate advice. "
+            "Do not include customer personal data unless necessary."
+        ),
+        "privacy_consent": (
+            "I agree to send product data and financial indicators to Google Gemini."
+        ),
+        "privacy_required": "You must approve data sharing before starting the analysis.",
+        "ai_error_no_api_key": "Gemini API key is not available.",
+        "ai_error_auth": "Gemini could not verify the key or access permissions. Check your settings.",
+        "ai_error_rate_limit": "The request limit has been reached. Please try again later.",
+        "ai_error_connection": "Could not connect to Gemini. Check your internet connection.",
+        "ai_error_timeout": "The Gemini request timed out. Please try again.",
+        "ai_error_service": "Gemini is temporarily unavailable. Please try again later.",
+        "ai_error_empty_response": "Gemini returned no recommendation text.",
+        "ai_error_unexpected": "An unexpected error occurred while generating recommendations.",
         "completed_status": "Completed",
         "returned_status": "Returned",
     },
 }
+
 
 CATEGORY_COLORS = {
     "stars": "#2E8B57",
@@ -484,122 +515,6 @@ def classify_and_plot_matrix(df_summary, lang="ar"):
     return df_classified, fig
 
 
-def get_ai_pricing_advice(
-    df_classified, api_key=None, orders_df=None, lang="ar"
-):
-    translations = TRANSLATIONS[lang]
-    api_key = api_key or os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        return translations["no_api_key_result"]
-
-    important_columns = [
-        "product_name",
-        "net_revenue",
-        "net_profit",
-        "net_margin",
-        "return_rate",
-        "avg_effective_price",
-        "category",
-    ]
-    worst_products = df_classified.nsmallest(5, "net_profit")[important_columns]
-    best_products = df_classified.nlargest(3, "net_profit")[important_columns]
-
-    driver_json = translations["not_available"]
-    if orders_df is not None:
-        driver_source = orders_df.copy()
-        for field in ("shipping_cost", "ad_cost"):
-            scope_column = f"{field}_scope"
-            if scope_column in driver_source:
-                # Order-level fees are not allocated to products.
-                driver_source[field] = driver_source[field].where(
-                    driver_source[scope_column].eq("line"), 0.0
-                )
-        cost_drivers = (
-            driver_source.loc[
-                driver_source["product_name"].isin(worst_products["product_name"])
-            ]
-            .groupby("product_name", as_index=False)
-            .agg(
-                total_orders=("order_id", "nunique"),
-                total_line_items=("order_id", "count"),
-                gross_sales=("gross_sales", "sum"),
-                discount_amount=("discount_amount", "sum"),
-                shipping_cost=("shipping_cost", "sum"),
-                ad_cost=("ad_cost", "sum"),
-            )
-        )
-        safe_gross = cost_drivers["gross_sales"].replace(0, np.nan)
-        cost_drivers["discount_pct_of_gross"] = (
-            cost_drivers["discount_amount"].div(safe_gross).fillna(0) * 100
-        )
-        cost_drivers["shipping_and_ads_pct_of_gross"] = (
-            (cost_drivers["shipping_cost"] + cost_drivers["ad_cost"])
-            .div(safe_gross)
-            .fillna(0)
-            * 100
-        )
-        driver_json = cost_drivers.to_json(
-            orient="records", force_ascii=False, indent=2
-        )
-
-    data_context = f"""
-Worst 5 products by net profit:
-{worst_products.to_json(orient="records", force_ascii=False, indent=2)}
-
-Discount, shipping, and advertising indicators:
-{driver_json}
-
-Best 3 products for potential bundles:
-{best_products.to_json(orient="records", force_ascii=False, indent=2)}
-"""
-    if lang == "en":
-        prompt = f"""
-Analyze product profitability using the actual data below.
-{data_context}
-For each of the five least profitable products:
-1. Diagnose the root cause using the figures: excessive discounts, returns,
-   or advertising and shipping costs. Do not claim causes unsupported by data.
-2. Give a specific numeric pricing recommendation: a suggested price increase
-   or maximum discount cap, with a brief justification.
-3. Suggest a bundle pairing the struggling product with one of the top
-   three products, explaining how it may increase basket value and help cover
-   shipping costs.
-Give a clear, separate recommendation for each product and cite the supplied
-figures and rates.
-"""
-        system_instruction = (
-            "You are an expert in e-commerce pricing and profitability analysis. "
-            "Provide practical, specific, number-driven recommendations in "
-            "professional English. Ground your analysis in the supplied data "
-            "and do not invent facts."
-        )
-    else:
-        prompt = f"""
-حلل ربحية المنتجات التالية اعتماداً على البيانات الفعلية.
-{data_context}
-
-لكل منتج من المنتجات الخمسة الأسوأ، قدّم:
-1. تشخيصاً للسبب الجذري مستنداً إلى الأرقام: الخصومات، المرتجعات، أو تكلفة الإعلان والشحن. لا تفترض سبباً لا تدعمه البيانات.
-2. توصية تسعير محددة رقمياً: نسبة رفع السعر المقترحة أو سقف الخصم الأقصى، مع تبرير موجز.
-3. فكرة Bundle تربط المنتج المتعثر بأحد أفضل 3 منتجات، واشرح كيف ترفع قيمة السلة وتساعد في تغطية الشحن.
-اكتب توصية مستقلة وواضحة لكل منتج، واذكر الأرقام والنسب كما وردت في البيانات.
-"""
-        system_instruction = (
-            "أنت خبير تسعير وتحليل ربحية المتاجر الإلكترونية. "
-            "قدّم توصيات عملية محددة بالأرقام باللغة العربية، "
-            "واستند إلى البيانات المقدمة دون اختلاق معلومات."
-        )
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(system_instruction=system_instruction),
-    )
-    if not response.text:
-        raise RuntimeError(translations["empty_ai_response"])
-    return response.text
-
-
 with st.sidebar:
     initial_translations = TRANSLATIONS[initial_lang]
     lang = st.radio(
@@ -668,9 +583,7 @@ with st.sidebar:
     )
     template = pd.DataFrame(
         columns=("order_id", *REQUIRED_COLUMNS, *optional_columns)
-    ).to_csv(index=False).encode(
-        "utf-8-sig"
-    )
+    ).to_csv(index=False).encode("utf-8-sig")
     st.download_button(
         translations["download_template"],
         data=template,
@@ -926,20 +839,40 @@ with simulator_tab:
 
 with advisor_tab:
     st.markdown(translations["advisor_description"])
+    st.warning(translations["privacy_notice"])
+
+    privacy_approved = st.checkbox(
+        translations["privacy_consent"],
+        key="gemini_privacy_consent",
+    )
+
     if st.button(translations["advisor_button"]):
-        if not gemini_api_key:
-            st.warning(translations["no_api_key"])
+        if not privacy_approved:
+            st.warning(translations["privacy_required"])
         else:
-            try:
-                with st.spinner(translations["ai_spinner"]):
-                    advice = get_ai_pricing_advice(
-                        df_classified,
-                        api_key=gemini_api_key,
-                        orders_df=orders,
-                        lang=lang,
+            effective_api_key = resolve_api_key(gemini_api_key)
+
+            if not effective_api_key:
+                st.warning(translations["no_api_key"])
+            else:
+                try:
+                    with st.spinner(translations["ai_spinner"]):
+                        advice = get_ai_pricing_advice(
+                            df_classified,
+                            api_key=effective_api_key,
+                            orders_df=orders,
+                            lang=lang,
+                        )
+                    st.markdown(advice)
+
+                except GeminiServiceError as exc:
+                    error_key = f"ai_error_{exc.code}"
+                    st.error(
+                        translations.get(
+                            error_key,
+                            translations["ai_error_unexpected"],
+                        )
                     )
-                st.markdown(advice)
-            except (APIError, RuntimeError) as exc:
-                st.error(
-                    translations["ai_error"].format(error=exc)
-                )
+
+                except Exception:
+                    st.error(translations["ai_error_unexpected"])
