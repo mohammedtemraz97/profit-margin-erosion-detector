@@ -277,7 +277,7 @@ with st.sidebar:
         "shipping_refund_amount", "shipping_cost_scope", "ad_cost_scope", "return_shipping_cost_scope",
         "return_related_expenses_scope", "operating_expenses_scope",
     )
-    template = pd.DataFrame(columns=(*REQUIRED_COLUMNS, *optional_columns)).to_csv(index=False).encode("utf-8-sig")
+    template = pd.DataFrame(columns=("order_id", *REQUIRED_COLUMNS, *optional_columns)).to_csv(index=False).encode("utf-8-sig")
     st.download_button(translations["download_template"], data=template, file_name="store_orders_template.csv", mime="text/csv")
     gemini_api_key = st.text_input(translations["api_key"], type="password")
 st.title(translations["title"])
