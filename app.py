@@ -113,9 +113,12 @@ TRANSLATIONS = {
         },
         "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
         "accounting_assumption_messages": {
-        "multi_line_cost_scope_defaulted": (
-            "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
-        ),
+            "order_id_generated": (
+                "لم يتضمن الملف عمود order_id؛ لذلك تم إنشاء معرّف مستقل لكل صف، ويُعامل كل صف كطلب منفصل."
+            ),
+            "multi_line_cost_scope_defaulted": (
+                "استُخدمت نطاقات افتراضية لبعض تكاليف الطلبات متعددة البنود حيث لم يُحدد نطاق التكلفة؛ راجع الحقول المتأثرة قبل اعتماد النتائج."
+            ),
             "returned_refund_assumed_full_net_sales": (
                 "المرتجعات بلا مبلغ استرداد عوملت كاسترداد كامل لصافي قيمة البيع."
             ),
@@ -136,6 +139,7 @@ TRANSLATIONS = {
                 "المصروفات التشغيلية الأخرى غير المقدمة مستبعدة ولم تُقدّر."
             ),
         },
+        "unknown_accounting_assumption": "تم تطبيق افتراض محاسبي إضافي غير معروف في واجهة العرض؛ راجع إعدادات البيانات وسياسة المحاسبة.",
         "simulator_missing_completed_examples": (
             "لا يمكن تقدير أثر خفض المرتجعات لأن البيانات لا تتضمن طلبات مكتملة "
             "للمقارنة."
@@ -274,9 +278,12 @@ TRANSLATIONS = {
             "Accounting assumptions applied to this data:"
         ),
         "accounting_assumption_messages": {
-        "multi_line_cost_scope_defaulted": (
-            "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
-        ),
+            "order_id_generated": (
+                "The file did not include an order_id column, so a separate ID was generated for each row and each row is treated as a separate order."
+            ),
+            "multi_line_cost_scope_defaulted": (
+                "Default scopes were applied to some costs in multi-line orders where no scope was provided; review the affected fields before relying on the results."
+            ),
             "returned_refund_assumed_full_net_sales": (
                 "Returned rows without refund_amount are assumed fully "
                 "refunded at net sales."
@@ -301,6 +308,7 @@ TRANSLATIONS = {
                 "estimated."
             ),
         },
+        "unknown_accounting_assumption": "An additional accounting assumption was applied but has no specific display message. Review the data settings and accounting policy.",
         "simulator_missing_completed_examples": (
             "A return-rate reduction cannot be projected because this data "
             "contains no completed orders for comparison."
@@ -632,7 +640,8 @@ if assumption_codes:
         translations["accounting_assumptions_title"]
         + "\n\n"
         + "\n".join(
-            f"- {assumption_messages[code]}" for code in assumption_codes
+            f"- {assumption_messages.get(code, translations['unknown_accounting_assumption'])}"
+            for code in assumption_codes
         )
     )
 
