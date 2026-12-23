@@ -1,12 +1,11 @@
+import hashlib
 import io
-import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-
 from marginpilot.gemini import (
     GeminiServiceError,
     get_ai_pricing_advice,
@@ -114,12 +113,9 @@ TRANSLATIONS = {
         },
         "accounting_assumptions_title": "تنبيه محاسبي: الافتراضات المطبقة على البيانات:",
         "accounting_assumption_messages": {
-            "order_id_generated": (
-                "لا يوجد عمود order_id؛ عُومل كل صف كطلب مستقل (بيانات قديمة أحادية البند)."
-            ),
-            "multi_line_cost_scope_defaulted": (
-                "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
-            ),
+        "multi_line_cost_scope_defaulted": (
+            "الطلبات متعددة البنود استخدمت نطاقات التكلفة الافتراضية (الشحن على مستوى الطلب، والإعلان على مستوى البند) ما لم تُحدد أعمدة *_scope."
+        ),
             "returned_refund_assumed_full_net_sales": (
                 "المرتجعات بلا مبلغ استرداد عوملت كاسترداد كامل لصافي قيمة البيع."
             ),
@@ -146,7 +142,6 @@ TRANSLATIONS = {
         ),
         "actual_values": "النتائج الفعلية",
         "projected_values": "النتائج المتوقعة",
-        "order_summary": "الطلبات: {orders:,} · البنود: {lines:,.0f} · مرتجعات الطلبات (كاملة): {order_rate:.2f}% · مرتجعات البنود: {line_rate:.2f}%",
         "unallocated_fees_note": "رسوم الطلبات غير الموزعة: {value:,.2f} {currency}. تُحسب ضمن ربح المتجر ولا تظهر في أرباح المنتجات.",
         "sim_product": "المنتج المراد محاكاته",
         "slider_price": "نسبة تغيير السعر",
@@ -169,29 +164,23 @@ TRANSLATIONS = {
             "بالاستناد إلى بيانات الطلبات."
         ),
         "advisor_button": "تحليل أسوأ 5 منتجات واقتراح خطة إنقاذ وحزم بيع",
-        "no_api_key": (
-            "لم يتم العثور على مفتاح Gemini API. أدخله في الشريط الجانبي "
-            "أو اضبط متغير البيئة GEMINI_API_KEY."
-        ),
-        "no_api_key_result": "لم يتم العثور على مفتاح Gemini API.",
-        "ai_spinner": "جارٍ تحليل المنتجات وإعداد التوصيات...",
         "privacy_notice": (
-            "تنبيه الخصوصية: ستُرسل بيانات المنتجات والمؤشرات المالية "
-            "المستخدمة في هذا التحليل إلى Google Gemini لإنشاء التوصيات. "
-            "لا تُدرج بيانات شخصية للعملاء إذا لم تكن ضرورية."
+            "تنبيه الخصوصية: عند الموافقة، ستُرسل إلى Google Gemini بيانات "
+            "المنتجات ومؤشرات الربحية والتكاليف اللازمة لإعداد التوصيات. "
+            "لا ترسل بيانات شخصية للعملاء أو معلومات سرية غير ضرورية."
         ),
-        "privacy_consent": (
-            "أوافق على إرسال بيانات المنتجات والمؤشرات المالية إلى Google Gemini."
-        ),
-        "privacy_required": "يجب الموافقة على إرسال البيانات قبل بدء التحليل.",
-        "ai_error_no_api_key": "مفتاح Gemini API غير متوفر.",
-        "ai_error_auth": "تعذر التحقق من المفتاح أو صلاحيات الوصول. تحقق من إعداداته.",
-        "ai_error_rate_limit": "تم تجاوز حد الطلبات المسموح به. حاول لاحقاً.",
-        "ai_error_connection": "تعذر الاتصال بخدمة Gemini. تحقق من اتصال الإنترنت.",
-        "ai_error_timeout": "استغرق طلب Gemini وقتاً أطول من المسموح. حاول مجدداً.",
-        "ai_error_service": "خدمة Gemini غير متاحة حالياً. حاول لاحقاً.",
+        "privacy_consent": "أوافق على إرسال بيانات التحليل إلى Google Gemini لإعداد التوصيات.",
+        "privacy_required": "يجب الموافقة على إرسال بيانات التحليل قبل استخدام المستشار.",
+        "no_api_key": "لم يتم العثور على مفتاح Gemini API. أدخله في الشريط الجانبي أو اضبط GEMINI_API_KEY.",
+        "ai_spinner": "جارٍ تحليل المنتجات وإعداد التوصيات...",
+        "ai_error_auth": "مفتاح Gemini غير صالح أو لا يملك صلاحية الوصول. تحقق من المفتاح.",
+        "ai_error_rate_limit": "تم تجاوز حد طلبات Gemini. حاول لاحقاً.",
+        "ai_error_timeout": "انتهت مهلة الاتصال بخدمة Gemini. حاول مجدداً.",
+        "ai_error_connection": "تعذر الاتصال بخدمة Gemini. تحقق من اتصال الإنترنت وحاول مجدداً.",
+        "ai_error_service": "خدمة Gemini تواجه مشكلة مؤقتة. حاول لاحقاً.",
         "ai_error_empty_response": "لم تُرجع Gemini نصاً للتوصية.",
-        "ai_error_unexpected": "حدث خطأ غير متوقع أثناء إنشاء التوصيات.",
+        "ai_error_no_api_key": "لم يتم العثور على مفتاح Gemini API. أدخله في الشريط الجانبي أو اضبط GEMINI_API_KEY.",
+        "ai_error_unexpected": "حدث خطأ غير متوقع أثناء إعداد التوصيات. حاول مجدداً.",
         "completed_status": "مكتمل",
         "returned_status": "مرتجع",
     },
@@ -285,12 +274,9 @@ TRANSLATIONS = {
             "Accounting assumptions applied to this data:"
         ),
         "accounting_assumption_messages": {
-            "order_id_generated": (
-                "order_id is absent; each row is treated as its own order (legacy single-line data)."
-            ),
-            "multi_line_cost_scope_defaulted": (
-                "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
-            ),
+        "multi_line_cost_scope_defaulted": (
+            "Multi-line orders used default cost scopes (shipping at order level, advertising at line level) unless *_scope columns are provided."
+        ),
             "returned_refund_assumed_full_net_sales": (
                 "Returned rows without refund_amount are assumed fully "
                 "refunded at net sales."
@@ -321,7 +307,6 @@ TRANSLATIONS = {
         ),
         "actual_values": "Actual results",
         "projected_values": "Projected results",
-        "order_summary": "Orders: {orders:,} · Line items: {lines:,.0f} · Fully returned orders: {order_rate:.2f}% · Line return rate: {line_rate:.2f}%",
         "unallocated_fees_note": "Unallocated order fees: {value:,.2f} {currency}. Included in store profit, not in product profit.",
         "sim_product": "Product to simulate",
         "slider_price": "Price change",
@@ -344,34 +329,28 @@ TRANSLATIONS = {
             "suggests a recovery plan and bundles based on order data."
         ),
         "advisor_button": "Analyze the 5 least profitable products and suggest a recovery plan",
-        "no_api_key": (
-            "Gemini API key not found. Enter it in the sidebar "
-            "or set the GEMINI_API_KEY environment variable."
-        ),
-        "no_api_key_result": "Gemini API key not found.",
-        "ai_spinner": "Analyzing products and preparing recommendations...",
         "privacy_notice": (
-            "Privacy notice: Product data and financial indicators used in "
-            "this analysis will be sent to Google Gemini to generate advice. "
-            "Do not include customer personal data unless necessary."
+            "Privacy notice: If you consent, product data and the financial "
+            "and cost indicators needed for recommendations will be sent to "
+            "Google Gemini. Do not send unnecessary customer personal data "
+            "or confidential information."
         ),
-        "privacy_consent": (
-            "I agree to send product data and financial indicators to Google Gemini."
-        ),
-        "privacy_required": "You must approve data sharing before starting the analysis.",
-        "ai_error_no_api_key": "Gemini API key is not available.",
-        "ai_error_auth": "Gemini could not verify the key or access permissions. Check your settings.",
-        "ai_error_rate_limit": "The request limit has been reached. Please try again later.",
-        "ai_error_connection": "Could not connect to Gemini. Check your internet connection.",
-        "ai_error_timeout": "The Gemini request timed out. Please try again.",
+        "privacy_consent": "I agree to send the analysis data to Google Gemini to generate recommendations.",
+        "privacy_required": "You must consent to sending the analysis data before using the advisor.",
+        "no_api_key": "Gemini API key not found. Enter it in the sidebar or set GEMINI_API_KEY.",
+        "ai_spinner": "Analyzing products and preparing recommendations...",
+        "ai_error_auth": "The Gemini API key is invalid or lacks access. Check the key.",
+        "ai_error_rate_limit": "The Gemini request limit has been reached. Try again later.",
+        "ai_error_timeout": "The request to Gemini timed out. Please try again.",
+        "ai_error_connection": "Could not connect to Gemini. Check your internet connection and try again.",
         "ai_error_service": "Gemini is temporarily unavailable. Please try again later.",
         "ai_error_empty_response": "Gemini returned no recommendation text.",
-        "ai_error_unexpected": "An unexpected error occurred while generating recommendations.",
+        "ai_error_no_api_key": "Gemini API key not found. Enter it in the sidebar or set GEMINI_API_KEY.",
+        "ai_error_unexpected": "An unexpected error occurred while preparing recommendations. Please try again.",
         "completed_status": "Completed",
         "returned_status": "Returned",
     },
 }
-
 
 CATEGORY_COLORS = {
     "stars": "#2E8B57",
@@ -515,6 +494,7 @@ def classify_and_plot_matrix(df_summary, lang="ar"):
     return df_classified, fig
 
 
+
 with st.sidebar:
     initial_translations = TRANSLATIONS[initial_lang]
     lang = st.radio(
@@ -568,6 +548,23 @@ with st.sidebar:
         type=["csv", "xlsx", "xls"],
         help=translations["file_upload_help"],
     )
+    uploaded_bytes = uploaded_file.getvalue() if uploaded_file is not None else None
+    if uploaded_file is not None:
+        current_file_signature = (
+            uploaded_file.name,
+            hashlib.sha256(uploaded_bytes).hexdigest(),
+        )
+    else:
+        default_data_path = Path(__file__).resolve().with_name("store_orders.csv")
+        default_data_hash = (
+            hashlib.sha256(default_data_path.read_bytes()).hexdigest()
+            if default_data_path.exists()
+            else "missing"
+        )
+        current_file_signature = ("default", default_data_hash)
+    if st.session_state.get("gemini_file_signature") != current_file_signature:
+        st.session_state["gemini_privacy_consent"] = False
+        st.session_state["gemini_file_signature"] = current_file_signature
     optional_columns = (
         "refund_amount",
         "recoverable_cogs",
@@ -582,8 +579,10 @@ with st.sidebar:
         "operating_expenses_scope",
     )
     template = pd.DataFrame(
-        columns=("order_id", *REQUIRED_COLUMNS, *optional_columns)
-    ).to_csv(index=False).encode("utf-8-sig")
+        columns=(*REQUIRED_COLUMNS, *optional_columns)
+    ).to_csv(index=False).encode(
+        "utf-8-sig"
+    )
     st.download_button(
         translations["download_template"],
         data=template,
@@ -602,7 +601,7 @@ try:
     if uploaded_file is not None:
         extension = Path(uploaded_file.name).suffix.lower().lstrip(".")
         orders = load_uploaded_data(
-            uploaded_file.getvalue(), extension, lang=lang
+            uploaded_bytes, extension, lang=lang
         )
         data_source = uploaded_file.name
     else:
@@ -662,14 +661,6 @@ if store_summary["unallocated_order_fees"] != 0:
             currency=translations["currency"],
         )
     )
-st.caption(
-    translations["order_summary"].format(
-        orders=store_summary["total_orders"],
-        lines=store_summary["total_line_items"],
-        order_rate=store_summary["order_return_rate"],
-        line_rate=store_summary["line_return_rate"],
-    )
-)
 
 matrix_tab, simulator_tab, advisor_tab = st.tabs(translations["tabs"])
 
