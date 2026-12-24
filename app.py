@@ -120,7 +120,6 @@ def load_default_data(file_path, file_bytes):
     return pd.read_csv(io.BytesIO(file_bytes), encoding='utf-8-sig')
 
 
-@st.cache_data
 def load_uploaded_data(file_bytes, file_extension):
     if file_extension == 'csv':
         return pd.read_csv(io.BytesIO(file_bytes), encoding='utf-8-sig')
