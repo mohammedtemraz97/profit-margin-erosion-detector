@@ -1,5 +1,7 @@
 import hashlib
 import io
+import math
+import time
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +29,14 @@ TEXT = {
     'currency_help': ('اختر عملة الملف؛ لا يتم تحويل العملات أو دعم خلطها.', 'Choose the file currency; no conversion or mixed currencies are supported.'),
     'template': ('تحميل قالب الطلبات CSV', 'Download CSV template'),
     'api_key': ('مفتاح Gemini API', 'Gemini API key'),
+    'add_api_key': ('إضافة المفتاح واستخدامه', 'Add and activate API key'),
+    'clear_api_key': ('إلغاء المفتاح المحفوظ', 'Clear saved API key'),
+    'key_active': ('المفتاح مفعّل. الوقت المتبقي: {time_left}.', 'API key active. Time remaining: {time_left}.'),
+    'key_expired': ('انتهت صلاحية المفتاح بعد ساعتين. أضفه مجدداً.', 'The API key expired after two hours. Add it again.'),
+    'key_not_added': ('لم تتم إضافة مفتاح جلسة. يمكن استخدام GEMINI_API_KEY إذا كان مضبوطاً.', 'No session key added. GEMINI_API_KEY will be used if configured.'),
+    'key_added': ('تم تفعيل المفتاح لمدة ساعتين لهذه الجلسة.', 'The API key is active for two hours in this session.'),
+    'key_empty': ('أدخل المفتاح أولاً.', 'Enter the API key first.'),
+    'key_cleared': ('تم إلغاء المفتاح المحفوظ من الجلسة.', 'The saved session key has been cleared.'),
     'source': ('مصدر البيانات: {source} · عدد الطلبات: {count:,} · عدد الصفوف: {rows:,}', 'Data source: {source} · Orders: {count:,} · Rows: {rows:,}'),
     'unsupported_format': ('صيغة الملف غير مدعومة.', 'Unsupported file format.'),
     'invalid_file': ('تعذر قراءة جدول الطلبات.', 'Could not read the order table.'),
@@ -111,11 +121,63 @@ HEADERS = {
 COLORS = {'stars': '#2E8B57', 'drains': '#D62728', 'opportunities': '#1F77B4', 'clearance': '#7F7F7F'}
 
 
+SESSION_KEY_TTL_SECONDS = 2 * 60 * 60
+
+
 def tr(key, lang='ar'):
     return TEXT.get(key, TEXT['unknown_assumption'])[0 if lang == 'ar' else 1]
 
 
-@st.cache_data
+def activate_gemini_key():
+    """Keep a user-provided Gemini key in this Streamlit session for two hours."""
+    raw_key = st.session_state.get('gemini_key_input', '').strip()
+    if not raw_key:
+        st.session_state['gemini_key_status'] = 'empty'
+        return
+
+    try:
+        resolved_key = resolve_api_key(raw_key)
+    except Exception:
+        resolved_key = None
+
+    if not resolved_key:
+        st.session_state['gemini_key_status'] = 'empty'
+        return
+
+    st.session_state['gemini_active_api_key'] = resolved_key
+    st.session_state['gemini_key_expires_at'] = time.time() + SESSION_KEY_TTL_SECONDS
+    st.session_state['gemini_key_status'] = 'active'
+    # Clear the password widget after activation; the active copy remains in session state.
+    st.session_state['gemini_key_input'] = ''
+
+
+def clear_gemini_key():
+    st.session_state.pop('gemini_active_api_key', None)
+    st.session_state.pop('gemini_key_expires_at', None)
+    st.session_state['gemini_key_status'] = 'cleared'
+
+
+def get_active_gemini_key():
+    """Return a valid session key, or the environment key if no session key expired."""
+    status = st.session_state.get('gemini_key_status')
+    expires_at = st.session_state.get('gemini_key_expires_at')
+
+    if status == 'active' and expires_at is not None:
+        if time.time() >= expires_at:
+            st.session_state.pop('gemini_active_api_key', None)
+            st.session_state.pop('gemini_key_expires_at', None)
+            st.session_state['gemini_key_status'] = 'expired'
+            return None
+        return st.session_state.get('gemini_active_api_key')
+
+    # Do not silently switch to an environment key after a user-activated key expires.
+    if status == 'expired' or status == 'cleared':
+        return None
+
+    # Preserve support for deployments configured with GEMINI_API_KEY.
+    return resolve_api_key(None)
+
+
 def load_default_data(file_path, file_bytes):
     return pd.read_csv(io.BytesIO(file_bytes), encoding='utf-8-sig')
 
@@ -205,7 +267,39 @@ with st.sidebar:
         'shipping_refund_amount', 'shipping_cost_scope', 'ad_cost_scope', 'return_shipping_cost_scope', 'return_related_expenses_scope', 'operating_expenses_scope')
     template = pd.DataFrame(columns=('order_id', *REQUIRED_COLUMNS, *optional_columns)).to_csv(index=False).encode('utf-8-sig')
     st.download_button(t('template'), data=template, file_name='store_orders_template.csv', mime='text/csv')
-    gemini_api_key = st.text_input(t('api_key'), type='password')
+
+    st.text_input(t('api_key'), type='password', key='gemini_key_input', help=t('api_key'))
+    key_col1, key_col2 = st.columns(2)
+    with key_col1:
+        st.button(t('add_api_key'), on_click=activate_gemini_key, use_container_width=True)
+    with key_col2:
+        st.button(t('clear_api_key'), on_click=clear_gemini_key, use_container_width=True)
+
+    key_status = st.session_state.get('gemini_key_status', 'not_added')
+    if key_status == 'active':
+        expires_at = st.session_state.get('gemini_key_expires_at')
+        if expires_at is not None:
+            remaining_seconds = max(0, int(math.ceil(expires_at - time.time())))
+            if remaining_seconds <= 0:
+                get_active_gemini_key()
+                key_status = st.session_state.get('gemini_key_status', 'expired')
+            else:
+                hours, remainder = divmod(remaining_seconds, 3600)
+                minutes = math.ceil(remainder / 60)
+                if minutes == 60:
+                    hours += 1
+                    minutes = 0
+                time_left = f'{hours} ساعة و{minutes} دقيقة' if lang == 'ar' else f'{hours}h {minutes}m'
+                st.success(t('key_active').format(time_left=time_left))
+    if key_status == 'expired':
+        st.warning(t('key_expired'))
+    elif key_status == 'not_added':
+        st.caption(t('key_not_added'))
+    elif key_status == 'cleared':
+        st.caption(t('key_cleared'))
+    elif key_status == 'empty':
+        st.warning(t('key_empty'))
+
 st.title(t('title'))
 st.subheader(t('subtitle'))
 try:
@@ -291,15 +385,22 @@ with advisor_tab:
         if not consent:
             st.warning(t('consent_required'))
         else:
-            key = resolve_api_key(gemini_api_key)
+            key = get_active_gemini_key()
             if not key:
-                st.warning(t('ai_error_no_api_key'))
+                if st.session_state.get('gemini_key_status') == 'expired':
+                    st.warning(t('key_expired'))
+                else:
+                    st.warning(t('ai_error_no_api_key'))
             else:
                 try:
                     with st.spinner(t('spinner')):
                         advice = get_ai_pricing_advice(df_classified, api_key=key, orders_df=orders, lang=lang)
                     st.markdown(advice)
                 except GeminiServiceError as exc:
-                    st.error(t(f'ai_error_{exc.code}') if f'ai_error_{exc.code}' in TEXT else t('ai_error_unexpected'))
+                    error_key = f'ai_error_{exc.code}'
+                    st.error(t(error_key) if error_key in TEXT else t('ai_error_unexpected'))
                 except Exception:
                     st.error(t('ai_error_unexpected'))
+
+# Session keys live only in Streamlit's server-side session state. They are not written
+# to project files, caches, or logs. Expiry is enforced on the next app rerun/interaction.
