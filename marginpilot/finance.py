@@ -120,8 +120,14 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
     if "order_id" not in validated.columns:
         # Legacy single-line files: every row is its own order.
         validated["order_id"] = [f"ROW-{i}" for i in range(1, len(validated) + 1)]
-    if validated[["order_id", "product_name", "status"]].isna().any().any():
+    text_frame = validated[["order_id", "product_name", "status"]]
+    if text_frame.isna().any().any() or text_frame.astype(str).apply(
+        lambda column: column.str.strip().eq("")
+    ).any().any():
         raise FinanceValidationError("missing_values")
+    # Whitespace around identifiers and labels must not split products or statuses.
+    validated["order_id"] = validated["order_id"].astype(str).str.strip()
+    validated["product_name"] = validated["product_name"].astype(str).str.strip()
 
     numeric_columns = list(NUMERIC_COLUMNS) + [
         column for column in OPTIONAL_NUMERIC_COLUMNS if column in validated
@@ -153,7 +159,7 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
         "Completed": COMPLETED_STATUS,
         "Returned": RETURNED_STATUS,
     }
-    validated["status"] = validated["status"].replace(status_map)
+    validated["status"] = validated["status"].astype(str).str.strip().replace(status_map)
     unexpected_statuses = set(validated["status"].unique()) - {
         COMPLETED_STATUS,
         RETURNED_STATUS,
@@ -178,9 +184,7 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
     net_sales = validated["gross_sales"] - validated["discount_amount"]
     if "refund_amount" in validated:
         if (validated["refund_amount"].notna() & (validated["refund_amount"] > net_sales)).any():
-            raise FinanceValidationError(
-                "invalid_financial", {"field": "refund_amount"}
-            )
+            raise FinanceValidationError("refund_exceeds_net", {"field": "refund_amount"})
 
     if "recoverable_cogs" in validated:
         validated["recoverable_cogs"] = validated["recoverable_cogs"].fillna(0)
@@ -214,23 +218,13 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
 
 
 def _resolve_cost_scopes(validated, policy):
-    """Resolve scopes and record every field whose scope required a default.
+    """Set an explicit ``<field>_scope`` column for every scoped cost field.
 
-    Blank or absent scope values use the policy default. The audit metadata
-    distinguishes defaults applied to multi-line orders from single-line rows.
+    Blank scope cells take the policy default (``line`` for single-line orders).
+    All lines of one order must agree on the scope of each field.
     """
     order_ids = validated["order_id"]
     multi_line = order_ids.groupby(order_ids).transform("size").gt(1)
-
-    # Preserve metadata if this function is called again on an already-resolved
-    # dataframe, while recording any additional defaults found in this pass.
-    defaulted_fields = set(
-        validated.attrs.get("defaulted_cost_scope_fields", ())
-    )
-    defaulted_multi_line_fields = set(
-        validated.attrs.get("defaulted_multi_line_cost_scope_fields", ())
-    )
-
     for field in SCOPED_COST_FIELDS:
         column = f"{field}_scope"
         if column in validated:
@@ -241,14 +235,7 @@ def _resolve_cost_scopes(validated, policy):
                 raise FinanceValidationError("invalid_cost_scope", {"field": field})
             explicit = text.where(~blank)
         else:
-            blank = pd.Series(True, index=validated.index)
             explicit = pd.Series(np.nan, index=validated.index, dtype=object)
-
-        if blank.any():
-            defaulted_fields.add(field)
-            if (blank & multi_line).any():
-                defaulted_multi_line_fields.add(field)
-
         default = pd.Series(
             np.where(multi_line, policy.multi_line_scope(field), "line"),
             index=validated.index,
@@ -258,13 +245,6 @@ def _resolve_cost_scopes(validated, policy):
         if resolved.groupby(order_ids).nunique().gt(1).any():
             raise FinanceValidationError("mixed_cost_scope", {"field": field})
         validated[column] = resolved
-
-    validated.attrs["defaulted_cost_scope_fields"] = tuple(
-        field for field in SCOPED_COST_FIELDS if field in defaulted_fields
-    )
-    validated.attrs["defaulted_multi_line_cost_scope_fields"] = tuple(
-        field for field in SCOPED_COST_FIELDS if field in defaulted_multi_line_fields
-    )
 
 
 def _validate_order_scope_values(validated):
@@ -368,11 +348,14 @@ def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
         assumptions.append("other_operating_expenses_unprovided")
     if "order_id" not in provided_columns:
         assumptions.append("order_id_generated")
-
-    defaulted_multi_line_fields = tuple(
-        df.attrs.get("defaulted_multi_line_cost_scope_fields", ())
+    multi_line = bool(
+        "order_id" in df
+        and df.groupby("order_id")["order_id"].transform("size").gt(1).any()
     )
-    if defaulted_multi_line_fields:
+    if multi_line and (
+        "shipping_cost_scope" not in provided_columns
+        or "ad_cost_scope" not in provided_columns
+    ):
         assumptions.append("multi_line_cost_scope_defaulted")
     return assumptions
 
@@ -408,21 +391,11 @@ def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
             "(legacy single-line data)."
         ),
         "multi_line_cost_scope_defaulted": (
-            "Default scopes were applied to these cost fields in multi-line "
-            "orders: {fields}. Review the affected fields before relying on "
-            "the results."
+            "Multi-line orders use default cost scopes (shipping_cost at order "
+            "level, ad_cost at line level) unless *_scope columns are provided."
         ),
     }
-    result = []
-    for code in accounting_assumption_codes(df, policy):
-        message = messages[code]
-        if code == "multi_line_cost_scope_defaulted":
-            fields = ", ".join(
-                df.attrs.get("defaulted_multi_line_cost_scope_fields", ())
-            )
-            message = message.format(fields=fields)
-        result.append(message)
-    return result
+    return [messages[code] for code in accounting_assumption_codes(df, policy)]
 
 
 def _col(rows, name):
@@ -459,8 +432,10 @@ def _effective_refunds(df, policy):
     return refunds.fillna(0.0)
 
 
-def _prepare_financial_rows(df, policy):
-    rows = validate_order_data(df, policy)
+def _prepare_financial_rows(df, policy, prevalidated=False):
+    # A product-level slice of validated data can hold a return cost whose returned
+    # line belongs to another product, so re-validating the slice would reject valid data.
+    rows = df.copy() if prevalidated else validate_order_data(df, policy)
     rows["_refunds"] = _effective_refunds(rows, policy)
     if "_scenario_weight" in rows:
         weight = pd.to_numeric(rows["_scenario_weight"], errors="coerce")
@@ -476,14 +451,14 @@ def _prepare_financial_rows(df, policy):
     return rows
 
 
-def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
+def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, prevalidated=False):
     """Add line-level financial calculations without aggregating orders.
 
     Order-scope costs and refunds are not placed on lines; they are handled by
     ``_order_fee_breakdown``. Raw input columns are never overwritten, so the
     output can be validated and reused again without double counting.
     """
-    rows = _prepare_financial_rows(df, policy)
+    rows = _prepare_financial_rows(df, policy, prevalidated)
     completed = rows["status"].eq(COMPLETED_STATUS)
     returned = rows["status"].eq(RETURNED_STATUS)
 
@@ -673,9 +648,9 @@ def _financial_totals(rows, order_fees=None, order_weight=0.0):
     }
 
 
-def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, order_weight=1.0):
+def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, order_weight=1.0, prevalidated=False):
     """Store totals: product profits minus net unallocated order fees."""
-    rows = calculate_order_profitability(df, policy)
+    rows = calculate_order_profitability(df, policy, prevalidated)
     return _financial_totals(rows, _order_fee_breakdown(rows), order_weight)
 
 
@@ -706,10 +681,10 @@ def analyze_product_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
     return result
 
 
-def _scope_totals(df, policy, include_order_fees, order_weight=1.0):
+def _scope_totals(df, policy, include_order_fees, order_weight=1.0, prevalidated=True):
     if include_order_fees:
-        return calculate_store_profitability(df, policy, order_weight=order_weight)
-    return _financial_totals(calculate_order_profitability(df, policy))
+        return calculate_store_profitability(df, policy, order_weight=order_weight, prevalidated=prevalidated)
+    return _financial_totals(calculate_order_profitability(df, policy, prevalidated))
 
 
 def simulate_pricing_impact(
@@ -755,7 +730,6 @@ def simulate_pricing_impact(
         raise FinanceValidationError("invalid_financial", {"field": "scenario"})
 
     actual = _scope_totals(selected, policy, include_order_fees, 1.0)
-    completed = selected["status"].eq(COMPLETED_STATUS)
     returned = selected["status"].eq(RETURNED_STATUS)
     return_rate = float(returned.mean()) if len(selected) else 0.0
     projected_return_rate = max(0.0, return_rate - return_reduction_pct / 100)
