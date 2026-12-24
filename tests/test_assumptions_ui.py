@@ -4,7 +4,6 @@ import ast
 from pathlib import Path
 
 import pandas as pd
-import pytest
 
 from marginpilot.finance import (
     accounting_assumption_codes,
@@ -70,13 +69,13 @@ def test_legacy_order_id_disclosed():
 
 
 def test_ui_translations_cover_assumption_codes():
-    # Parse the literal dictionary without importing Streamlit or running the app.
+    # TEXT stores each key as an (Arabic, English) pair.
     tree = ast.parse((Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8"))
     translations = next(
         ast.literal_eval(node.value)
         for node in tree.body
         if isinstance(node, ast.Assign)
-        and any(isinstance(t, ast.Name) and t.id == "TRANSLATIONS" for t in node.targets)
+        and any(isinstance(t, ast.Name) and t.id == "TEXT" for t in node.targets)
     )
     required = {
         "order_id_generated", "multi_line_cost_scope_defaulted",
@@ -84,8 +83,8 @@ def test_ui_translations_cover_assumption_codes():
         "missing_recoverable_cogs_assumed_zero", "return_shipping_costs_unprovided",
         "return_related_expenses_unprovided", "other_operating_expenses_unprovided",
     }
-    for lang in ("ar", "en"):
-        messages = translations[lang]["accounting_assumption_messages"]
-        assert required <= messages.keys()
-        assert all(messages[key] for key in required)
-        assert translations[lang]["unknown_accounting_assumption"]
+    assert required <= translations.keys()
+    for key in required | {"unknown_assumption"}:
+        messages = translations[key]
+        assert isinstance(messages, tuple) and len(messages) == 2
+        assert all(isinstance(message, str) and message.strip() for message in messages)
