@@ -326,12 +326,22 @@ def test_multi_line_default_is_disclosed_when_scope_columns_are_absent():
     assert "multi_line_cost_scope_defaulted" in codes
 
     explicit = pd.DataFrame([
-        line("A", "Widget", shipping=10, ad=3,
-             shipping_cost_scope="order", ad_cost_scope="line"),
+        line("A", "Widget", shipping=10, ad=3),
         line("A", "Gadget", shipping=10, ad=2),
     ])
+    scopes = {
+        "shipping_cost_scope": "order",
+        "ad_cost_scope": "line",
+        "return_shipping_cost_scope": "line",
+        "return_related_expenses_scope": "line",
+        "operating_expenses_scope": "line",
+    }
+    for column, scope in scopes.items():
+        explicit[column] = scope
+
+    validated_explicit = validate_order_data(explicit)
     assert "multi_line_cost_scope_defaulted" not in accounting_assumption_codes(
-        validate_order_data(explicit)
+        validated_explicit
     )
 
 

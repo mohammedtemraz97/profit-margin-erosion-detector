@@ -43,7 +43,7 @@ The default policy treats returns as expenses while keeping refunds and inventor
 - Original `shipping_cost` and `ad_cost` remain expenses, including on returned rows. Optional `return_shipping_cost` and `return_related_expenses` are separate return costs; they must not include COGS or refunds.
 - Optional `operating_expenses` adds other operating costs. Missing optional cost columns are excluded, not estimated, and the dashboard flags that assumption.
 
-`recoverable_cogs`, `return_shipping_cost`, `return_related_expenses`, `operating_expenses`, and `shipping_refund_amount`. `AccountingPolicy` supports explicit missing-refund behavior (`full_net_sales`, `zero`, or `error`); the default is `full_net_sales`. Accounting conventions vary by store, so verify assumptions and populate optional values before relying on results.
+The existing CSV/Excel columns remain valid. These columns are optional: `refund_amount`, `recoverable_cogs`, `return_shipping_cost`, `return_related_expenses`, `operating_expenses`, and `shipping_refund_amount`. `AccountingPolicy` supports explicit missing-refund behavior (`full_net_sales`, `zero`, or `error`); the default is `full_net_sales`. Accounting conventions vary by store, so verify assumptions and populate optional values before relying on results.
 
 ### Multi-line orders / الطلبات متعددة البنود
 
