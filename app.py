@@ -13,6 +13,11 @@ import streamlit as st
 from marginpilot.gemini import (
     GeminiServiceError, get_ai_pricing_advice, resolve_api_key, validate_api_key,
 )
+from marginpilot.gemini_session import (
+    activate_gemini_key as _activate_gemini_key,
+    clear_gemini_key as _clear_gemini_key,
+    get_active_gemini_key as _get_active_gemini_key,
+)
 from marginpilot.finance import (
     DEFAULT_ACCOUNTING_POLICY, FinanceValidationError, REQUIRED_COLUMNS,
     accounting_assumption_codes, analyze_product_profitability,
@@ -130,80 +135,24 @@ HEADERS = {
 COLORS = {'stars': '#2E8B57', 'drains': '#D62728', 'opportunities': '#1F77B4', 'clearance': '#7F7F7F'}
 
 
-SESSION_KEY_TTL_SECONDS = 2 * 60 * 60
-
-
 def tr(key, lang='ar'):
     return TEXT.get(key, TEXT['unknown_assumption'])[0 if lang == 'ar' else 1]
 
 
-def _forget_manual_key():
-    """Remove any manually activated key and its expiry time from this session."""
-    st.session_state.pop('gemini_active_api_key', None)
-    st.session_state.pop('gemini_key_expires_at', None)
-
-
 def activate_gemini_key(raw_key):
-    """Verify a user-entered key with Gemini, then keep it for two hours.
-
-    Returns the outcome: 'active', 'empty', or 'invalid'. A key is stored only after
-    verification succeeds, and any earlier manual key is removed first.
-    """
-    _forget_manual_key()
-    st.session_state['gemini_key_check_error'] = None
-    entered_key = (raw_key or '').strip()
-
-    if not entered_key:
-        st.session_state['gemini_key_status'] = 'empty'
-        return 'empty'
-
-    # From here on the user has chosen a manual key, so the environment key is not used automatically.
-    st.session_state['gemini_manual_key_used'] = True
-
-    try:
-        validate_api_key(entered_key)
-    except GeminiServiceError as exc:
-        st.session_state['gemini_key_status'] = 'invalid'
-        st.session_state['gemini_key_check_error'] = exc.code
-        return 'invalid'
-    except Exception:
-        st.session_state['gemini_key_status'] = 'invalid'
-        st.session_state['gemini_key_check_error'] = 'unexpected'
-        return 'invalid'
-
-    st.session_state['gemini_active_api_key'] = entered_key
-    st.session_state['gemini_key_expires_at'] = time.time() + SESSION_KEY_TTL_SECONDS
-    st.session_state['gemini_key_status'] = 'active'
-    return 'active'
+    return _activate_gemini_key(
+        st.session_state, raw_key, validate_api_key, time.time
+    )
 
 
 def clear_gemini_key():
-    """Remove the manual key, its expiry time, and any unsubmitted text from this session."""
-    _forget_manual_key()
-    st.session_state['gemini_key_input'] = ''
-    st.session_state['gemini_key_check_error'] = None
-    st.session_state['gemini_key_status'] = 'cleared'
+    _clear_gemini_key(st.session_state)
 
 
 def get_active_gemini_key():
-    """Return a valid manual session key, or the environment key if no manual key was ever submitted."""
-    status = st.session_state.get('gemini_key_status')
-    expires_at = st.session_state.get('gemini_key_expires_at')
-
-    if status == 'active' and expires_at is not None:
-        if time.time() >= expires_at:
-            _forget_manual_key()
-            st.session_state['gemini_key_status'] = 'expired'
-            return None
-        return st.session_state.get('gemini_active_api_key')
-
-    # Once a manual key was submitted in this session, never fall back to GEMINI_API_KEY
-    # automatically. Re-activation is required.
-    if st.session_state.get('gemini_manual_key_used') or status in ('expired', 'cleared'):
-        return None
-
-    # Preserve support for deployments configured with GEMINI_API_KEY.
-    return resolve_api_key(None)
+    return _get_active_gemini_key(
+        st.session_state, resolve_api_key, time.time
+    )
 
 
 def load_default_data(file_path, file_bytes):
