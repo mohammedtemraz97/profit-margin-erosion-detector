@@ -1,5 +1,8 @@
 import hashlib
 import io
+import math
+import time
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +10,14 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from marginpilot.gemini import GeminiServiceError, get_ai_pricing_advice, resolve_api_key
+from marginpilot.gemini import (
+    GeminiServiceError, get_ai_pricing_advice, resolve_api_key, validate_api_key,
+)
+from marginpilot.gemini_session import (
+    activate_gemini_key as _activate_gemini_key,
+    clear_gemini_key as _clear_gemini_key,
+    get_active_gemini_key as _get_active_gemini_key,
+)
 from marginpilot.finance import (
     DEFAULT_ACCOUNTING_POLICY, FinanceValidationError, REQUIRED_COLUMNS,
     accounting_assumption_codes, analyze_product_profitability,
@@ -27,6 +37,16 @@ TEXT = {
     'currency_help': ('اختر عملة الملف؛ لا يتم تحويل العملات أو دعم خلطها.', 'Choose the file currency; no conversion or mixed currencies are supported.'),
     'template': ('تحميل قالب الطلبات CSV', 'Download CSV template'),
     'api_key': ('مفتاح Gemini API', 'Gemini API key'),
+    'add_api_key': ('إضافة المفتاح واستخدامه', 'Add and activate API key'),
+    'clear_api_key': ('إلغاء المفتاح المحفوظ', 'Clear saved API key'),
+    'key_active': ('المفتاح مفعّل. الوقت المتبقي: {time_left}.', 'API key active. Time remaining: {time_left}.'),
+    'key_expired': ('انتهت صلاحية المفتاح بعد ساعتين. أضفه مجدداً.', 'The API key expired after two hours. Add it again.'),
+    'key_not_added': ('لم تتم إضافة مفتاح جلسة. يمكن استخدام GEMINI_API_KEY إذا كان مضبوطاً.', 'No session key added. GEMINI_API_KEY will be used if configured.'),
+    'key_added': ('تم تفعيل المفتاح لمدة ساعتين لهذه الجلسة.', 'The API key is active for two hours in this session.'),
+    'key_empty': ('أدخل المفتاح أولاً.', 'Enter the API key first.'),
+    'key_checking': ('جارٍ التحقق من المفتاح...', 'Checking the API key...'),
+    'key_verified': ('تم التحقق من المفتاح بنجاح وتفعيله لمدة ساعتين لهذه الجلسة.', 'The API key was verified and is active for two hours in this session.'),
+    'key_cleared': ('تم إلغاء المفتاح المحفوظ من الجلسة.', 'The saved session key has been cleared.'),
     'source': ('مصدر البيانات: {source} · عدد الطلبات: {count:,} · عدد الصفوف: {rows:,}', 'Data source: {source} · Orders: {count:,} · Rows: {rows:,}'),
     'unsupported_format': ('صيغة الملف غير مدعومة.', 'Unsupported file format.'),
     'invalid_file': ('تعذر قراءة جدول الطلبات.', 'Could not read the order table.'),
@@ -96,6 +116,10 @@ TEXT = {
     'ai_error_empty_response': ('لم تُرجع Gemini نصاً للتوصية.', 'Gemini returned no recommendation text.'),
     'ai_error_no_api_key': ('أدخل مفتاح Gemini API أو اضبط GEMINI_API_KEY.', 'Enter a Gemini API key or set GEMINI_API_KEY.'),
     'ai_error_unexpected': ('حدث خطأ غير متوقع أثناء إعداد التوصيات.', 'An unexpected error occurred preparing recommendations.'),
+    'ai_error_bad_request': ('طلب غير صالح أُرسل إلى Gemini. تحقق من المفتاح وحاول مجدداً.', 'The request to Gemini was rejected. Check the key and try again.'),
+    'ai_error_model_unavailable': ('نموذج Gemini غير متاح حالياً.', 'The Gemini model is currently unavailable.'),
+    'missing_product': ('المنتج المحدد غير موجود في البيانات: {product}', 'The selected product is not in the data: {product}'),
+    'refund_exceeds_net': ('مبلغ الاسترداد يتجاوز صافي قيمة البيع.', 'The refund amount exceeds net sales.'),
 }
 HEADERS = {
     'product_name': 'product', 'total_orders': 'orders', 'gross_sales': ('إجمالي المبيعات', 'Gross sales'),
@@ -115,7 +139,22 @@ def tr(key, lang='ar'):
     return TEXT.get(key, TEXT['unknown_assumption'])[0 if lang == 'ar' else 1]
 
 
-@st.cache_data
+def activate_gemini_key(raw_key):
+    return _activate_gemini_key(
+        st.session_state, raw_key, validate_api_key, time.time
+    )
+
+
+def clear_gemini_key():
+    _clear_gemini_key(st.session_state)
+
+
+def get_active_gemini_key():
+    return _get_active_gemini_key(
+        st.session_state, resolve_api_key, time.time
+    )
+
+
 def load_default_data(file_path, file_bytes):
     return pd.read_csv(io.BytesIO(file_bytes), encoding='utf-8-sig')
 
@@ -205,7 +244,55 @@ with st.sidebar:
         'shipping_refund_amount', 'shipping_cost_scope', 'ad_cost_scope', 'return_shipping_cost_scope', 'return_related_expenses_scope', 'operating_expenses_scope')
     template = pd.DataFrame(columns=('order_id', *REQUIRED_COLUMNS, *optional_columns)).to_csv(index=False).encode('utf-8-sig')
     st.download_button(t('template'), data=template, file_name='store_orders_template.csv', mime='text/csv')
-    gemini_api_key = st.text_input(t('api_key'), type='password')
+
+    if st.session_state.pop('gemini_key_clear_pending', False):
+        st.session_state['gemini_key_input'] = ''
+    st.text_input(t('api_key'), type='password', key='gemini_key_input', help=t('api_key'))
+    key_col1, key_col2 = st.columns(2)
+    with key_col1:
+        add_clicked = st.button(t('add_api_key'), width='stretch')
+    with key_col2:
+        st.button(t('clear_api_key'), on_click=clear_gemini_key, width='stretch')
+
+    if add_clicked:
+        with st.spinner(t('key_checking')):
+            outcome = activate_gemini_key(st.session_state.get('gemini_key_input', ''))
+        # The typed key is cleared after every verification attempt, whether it succeeded or failed.
+        st.session_state['gemini_key_clear_pending'] = True
+        if outcome == 'active':
+            st.session_state['gemini_key_flash'] = 'verified'
+        st.rerun()
+
+    flash = st.session_state.pop('gemini_key_flash', None)
+    key_status = st.session_state.get('gemini_key_status', 'not_added')
+    if key_status == 'active':
+        expires_at = st.session_state.get('gemini_key_expires_at')
+        if expires_at is not None:
+            remaining_seconds = max(0, int(math.ceil(expires_at - time.time())))
+            if remaining_seconds <= 0:
+                get_active_gemini_key()
+                key_status = st.session_state.get('gemini_key_status', 'expired')
+            else:
+                hours, remainder = divmod(remaining_seconds, 3600)
+                minutes = math.ceil(remainder / 60)
+                if minutes == 60:
+                    hours += 1
+                    minutes = 0
+                time_left = f'{hours} ساعة و{minutes} دقيقة' if lang == 'ar' else f'{hours}h {minutes}m'
+                st.success(t('key_verified') if flash == 'verified' else t('key_active').format(time_left=time_left))
+    if key_status == 'expired':
+        st.warning(t('key_expired'))
+    elif key_status == 'invalid':
+        error_code = st.session_state.get('gemini_key_check_error') or 'unexpected'
+        error_key = f'ai_error_{error_code}'
+        st.error(t(error_key) if error_key in TEXT else t('ai_error_unexpected'))
+    elif key_status == 'not_added':
+        st.caption(t('key_not_added'))
+    elif key_status == 'cleared':
+        st.caption(t('key_cleared'))
+    elif key_status == 'empty':
+        st.warning(t('key_empty'))
+
 st.title(t('title'))
 st.subheader(t('subtitle'))
 try:
@@ -219,8 +306,12 @@ try:
         orders = load_default_data(str(default_file), default_bytes)
         source = default_file.name
     orders = validate_order_data(orders, lang)
-except (OSError, ValueError, ImportError, pd.errors.ParserError) as exc:
+except (OSError, ValueError, ImportError, zipfile.BadZipFile, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
     st.error(f"{t('load_error')}: {exc}")
+    st.stop()
+except Exception:
+    # Unexpected parser failures get a fixed message, so raw internals are never shown.
+    st.error(f"{t('load_error')}: {t('invalid_file')}")
     st.stop()
 
 df_summary = analyze_product_profitability(orders)
@@ -247,7 +338,7 @@ if store_summary['unallocated_order_fees'] != 0:
     st.caption(t('fees').format(value=store_summary['unallocated_order_fees'], currency=currency))
 matrix_tab, simulator_tab, advisor_tab = st.tabs([t('matrix'), t('simulator'), t('advisor')])
 with matrix_tab:
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width='stretch')
     selected_category = st.selectbox(t('filter'), [t('all')] + sorted(df_classified['category'].unique().tolist()))
     visible = df_classified if selected_category == t('all') else df_classified.loc[df_classified['category'] == selected_category]
     columns = [c for c in HEADERS if c in visible.columns]
@@ -255,7 +346,7 @@ with matrix_tab:
     table = visible[columns].rename(columns=names)
     formats = {names[c]: '{:,.2f}' for c in columns if pd.api.types.is_numeric_dtype(visible[c])}
     formats[names['total_orders']] = '{:,.0f}'
-    st.dataframe(table.style.format(formats), use_container_width=True, hide_index=True)
+    st.dataframe(table.style.format(formats), width='stretch', hide_index=True)
 with simulator_tab:
     products = [t('all')] + df_summary['product_name'].tolist()
     selected_product = st.selectbox(t('sim_product'), products, index=1)
@@ -291,15 +382,25 @@ with advisor_tab:
         if not consent:
             st.warning(t('consent_required'))
         else:
-            key = resolve_api_key(gemini_api_key)
+            key = get_active_gemini_key()
             if not key:
-                st.warning(t('ai_error_no_api_key'))
+                if st.session_state.get('gemini_key_status') == 'expired':
+                    st.warning(t('key_expired'))
+                else:
+                    st.warning(t('ai_error_no_api_key'))
             else:
                 try:
                     with st.spinner(t('spinner')):
-                        advice = get_ai_pricing_advice(df_classified, api_key=key, orders_df=orders, lang=lang)
+                        advice = get_ai_pricing_advice(
+                            df_classified, api_key=key, orders_df=orders, lang=lang,
+                            store_context={'unallocated_order_fees': store_summary['unallocated_order_fees'], 'currency': currency},
+                        )
                     st.markdown(advice)
                 except GeminiServiceError as exc:
-                    st.error(t(f'ai_error_{exc.code}') if f'ai_error_{exc.code}' in TEXT else t('ai_error_unexpected'))
+                    error_key = f'ai_error_{exc.code}'
+                    st.error(t(error_key) if error_key in TEXT else t('ai_error_unexpected'))
                 except Exception:
                     st.error(t('ai_error_unexpected'))
+
+# Session keys live only in Streamlit's server-side session state. They are not written
+# to project files, caches, or logs. Expiry is enforced on the next app rerun/interaction.

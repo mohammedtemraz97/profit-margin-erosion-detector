@@ -120,8 +120,14 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
     if "order_id" not in validated.columns:
         # Legacy single-line files: every row is its own order.
         validated["order_id"] = [f"ROW-{i}" for i in range(1, len(validated) + 1)]
-    if validated[["order_id", "product_name", "status"]].isna().any().any():
+    text_frame = validated[["order_id", "product_name", "status"]]
+    if text_frame.isna().any().any() or text_frame.astype(str).apply(
+        lambda column: column.str.strip().eq("")
+    ).any().any():
         raise FinanceValidationError("missing_values")
+    # Whitespace around identifiers and labels must not split products or statuses.
+    validated["order_id"] = validated["order_id"].astype(str).str.strip()
+    validated["product_name"] = validated["product_name"].astype(str).str.strip()
 
     numeric_columns = list(NUMERIC_COLUMNS) + [
         column for column in OPTIONAL_NUMERIC_COLUMNS if column in validated
@@ -153,7 +159,7 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
         "Completed": COMPLETED_STATUS,
         "Returned": RETURNED_STATUS,
     }
-    validated["status"] = validated["status"].replace(status_map)
+    validated["status"] = validated["status"].astype(str).str.strip().replace(status_map)
     unexpected_statuses = set(validated["status"].unique()) - {
         COMPLETED_STATUS,
         RETURNED_STATUS,
@@ -178,9 +184,7 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
     net_sales = validated["gross_sales"] - validated["discount_amount"]
     if "refund_amount" in validated:
         if (validated["refund_amount"].notna() & (validated["refund_amount"] > net_sales)).any():
-            raise FinanceValidationError(
-                "invalid_financial", {"field": "refund_amount"}
-            )
+            raise FinanceValidationError("refund_exceeds_net", {"field": "refund_amount"})
 
     if "recoverable_cogs" in validated:
         validated["recoverable_cogs"] = validated["recoverable_cogs"].fillna(0)
@@ -459,8 +463,10 @@ def _effective_refunds(df, policy):
     return refunds.fillna(0.0)
 
 
-def _prepare_financial_rows(df, policy):
-    rows = validate_order_data(df, policy)
+def _prepare_financial_rows(df, policy, prevalidated=False):
+    # A product-level slice of validated data can hold a return cost whose returned
+    # line belongs to another product, so re-validating the slice would reject valid data.
+    rows = df.copy() if prevalidated else validate_order_data(df, policy)
     rows["_refunds"] = _effective_refunds(rows, policy)
     if "_scenario_weight" in rows:
         weight = pd.to_numeric(rows["_scenario_weight"], errors="coerce")
@@ -476,14 +482,14 @@ def _prepare_financial_rows(df, policy):
     return rows
 
 
-def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
+def calculate_order_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, prevalidated=False):
     """Add line-level financial calculations without aggregating orders.
 
     Order-scope costs and refunds are not placed on lines; they are handled by
     ``_order_fee_breakdown``. Raw input columns are never overwritten, so the
     output can be validated and reused again without double counting.
     """
-    rows = _prepare_financial_rows(df, policy)
+    rows = _prepare_financial_rows(df, policy, prevalidated)
     completed = rows["status"].eq(COMPLETED_STATUS)
     returned = rows["status"].eq(RETURNED_STATUS)
 
@@ -673,9 +679,9 @@ def _financial_totals(rows, order_fees=None, order_weight=0.0):
     }
 
 
-def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, order_weight=1.0):
+def calculate_store_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY, order_weight=1.0, prevalidated=False):
     """Store totals: product profits minus net unallocated order fees."""
-    rows = calculate_order_profitability(df, policy)
+    rows = calculate_order_profitability(df, policy, prevalidated)
     return _financial_totals(rows, _order_fee_breakdown(rows), order_weight)
 
 
@@ -706,10 +712,10 @@ def analyze_product_profitability(df, policy=DEFAULT_ACCOUNTING_POLICY):
     return result
 
 
-def _scope_totals(df, policy, include_order_fees, order_weight=1.0):
+def _scope_totals(df, policy, include_order_fees, order_weight=1.0, prevalidated=True):
     if include_order_fees:
-        return calculate_store_profitability(df, policy, order_weight=order_weight)
-    return _financial_totals(calculate_order_profitability(df, policy))
+        return calculate_store_profitability(df, policy, order_weight=order_weight, prevalidated=prevalidated)
+    return _financial_totals(calculate_order_profitability(df, policy, prevalidated))
 
 
 def simulate_pricing_impact(
