@@ -218,13 +218,23 @@ def validate_order_data(df, policy=DEFAULT_ACCOUNTING_POLICY):
 
 
 def _resolve_cost_scopes(validated, policy):
-    """Set an explicit ``<field>_scope`` column for every scoped cost field.
+    """Resolve scopes and record every field whose scope required a default.
 
-    Blank scope cells take the policy default (``line`` for single-line orders).
-    All lines of one order must agree on the scope of each field.
+    Blank or absent scope values use the policy default. The audit metadata
+    distinguishes defaults applied to multi-line orders from single-line rows.
     """
     order_ids = validated["order_id"]
     multi_line = order_ids.groupby(order_ids).transform("size").gt(1)
+
+    # Preserve metadata if this function is called again on an already-resolved
+    # dataframe, while recording any additional defaults found in this pass.
+    defaulted_fields = set(
+        validated.attrs.get("defaulted_cost_scope_fields", ())
+    )
+    defaulted_multi_line_fields = set(
+        validated.attrs.get("defaulted_multi_line_cost_scope_fields", ())
+    )
+
     for field in SCOPED_COST_FIELDS:
         column = f"{field}_scope"
         if column in validated:
@@ -235,7 +245,14 @@ def _resolve_cost_scopes(validated, policy):
                 raise FinanceValidationError("invalid_cost_scope", {"field": field})
             explicit = text.where(~blank)
         else:
+            blank = pd.Series(True, index=validated.index)
             explicit = pd.Series(np.nan, index=validated.index, dtype=object)
+
+        if blank.any():
+            defaulted_fields.add(field)
+            if (blank & multi_line).any():
+                defaulted_multi_line_fields.add(field)
+
         default = pd.Series(
             np.where(multi_line, policy.multi_line_scope(field), "line"),
             index=validated.index,
@@ -245,6 +262,13 @@ def _resolve_cost_scopes(validated, policy):
         if resolved.groupby(order_ids).nunique().gt(1).any():
             raise FinanceValidationError("mixed_cost_scope", {"field": field})
         validated[column] = resolved
+
+    validated.attrs["defaulted_cost_scope_fields"] = tuple(
+        field for field in SCOPED_COST_FIELDS if field in defaulted_fields
+    )
+    validated.attrs["defaulted_multi_line_cost_scope_fields"] = tuple(
+        field for field in SCOPED_COST_FIELDS if field in defaulted_multi_line_fields
+    )
 
 
 def _validate_order_scope_values(validated):
@@ -348,14 +372,11 @@ def accounting_assumption_codes(df, policy=DEFAULT_ACCOUNTING_POLICY):
         assumptions.append("other_operating_expenses_unprovided")
     if "order_id" not in provided_columns:
         assumptions.append("order_id_generated")
-    multi_line = bool(
-        "order_id" in df
-        and df.groupby("order_id")["order_id"].transform("size").gt(1).any()
+
+    defaulted_multi_line_fields = tuple(
+        df.attrs.get("defaulted_multi_line_cost_scope_fields", ())
     )
-    if multi_line and (
-        "shipping_cost_scope" not in provided_columns
-        or "ad_cost_scope" not in provided_columns
-    ):
+    if defaulted_multi_line_fields:
         assumptions.append("multi_line_cost_scope_defaulted")
     return assumptions
 
@@ -391,11 +412,21 @@ def accounting_assumptions(df, policy=DEFAULT_ACCOUNTING_POLICY):
             "(legacy single-line data)."
         ),
         "multi_line_cost_scope_defaulted": (
-            "Multi-line orders use default cost scopes (shipping_cost at order "
-            "level, ad_cost at line level) unless *_scope columns are provided."
+            "Default scopes were applied to these cost fields in multi-line "
+            "orders: {fields}. Review the affected fields before relying on "
+            "the results."
         ),
     }
-    return [messages[code] for code in accounting_assumption_codes(df, policy)]
+    result = []
+    for code in accounting_assumption_codes(df, policy):
+        message = messages[code]
+        if code == "multi_line_cost_scope_defaulted":
+            fields = ", ".join(
+                df.attrs.get("defaulted_multi_line_cost_scope_fields", ())
+            )
+            message = message.format(fields=fields)
+        result.append(message)
+    return result
 
 
 def _col(rows, name):
@@ -730,6 +761,7 @@ def simulate_pricing_impact(
         raise FinanceValidationError("invalid_financial", {"field": "scenario"})
 
     actual = _scope_totals(selected, policy, include_order_fees, 1.0)
+    completed = selected["status"].eq(COMPLETED_STATUS)
     returned = selected["status"].eq(RETURNED_STATUS)
     return_rate = float(returned.mean()) if len(selected) else 0.0
     projected_return_rate = max(0.0, return_rate - return_reduction_pct / 100)
